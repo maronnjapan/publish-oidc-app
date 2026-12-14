@@ -55,7 +55,7 @@
 
 2. **`scripts/generate-op.mjs` のマーカーが生きているか確認する。** `patchGeneratedSource` は `endpoints/authorize/steps/validate-request.ts` の `validateClientScope(...)` 呼び出しの直後と、`endpoints/discovery/steps/build-metadata.ts` の `return discoveryOf(...)` を書き換えます。マーカーが消えていれば例外で落ちるので気付けますが、**その機能を有効にしたときだけ落ちる**ので、必ず有効にした状態で `npm run check` を通してください。
 
-3. **必要なら永続化を足す。** 生成コードがin-memoryストアを持つ場合は `templates/cloudflare/persistence.ts` にD1版を実装し、`templates/cloudflare/index.ts` の middleware で context に入れます。`oidc_records` に新しい `kind` prefixを足せば、Reaperの `op_id` 単位削除にそのまま乗ります。
+3. **必要なら永続化を足す。** 生成コードがin-memoryストアを持つ場合は `templates/cloudflare/persistence.ts` にD1版を実装し、`templates/cloudflare/index.ts` の `d1FeatureStores` に足して `applyOidc()` のオプションで渡します（featureの `context` フックがそれを優先するよう `apply()` でパッチします）。`oidc_records` に新しい `kind` prefixを足せば、Reaperの `op_id` 単位削除にそのまま乗ります。
 
 4. **生成側に登録する。** `scripts/generate-op.mjs` の `OPTIONAL_WIRING` にエントリを足します。生成コードに手を入れる必要がなければ `apply() {}` のままで構いません（エントリ自体は必須です。無いと生成時に例外になります）。ポータルから設定を渡す場合は `apply(sources, options)` の中で `replaceOnce` を使って生成コードの設定オブジェクトを書き換えます。クライアントの `grantTypes` に増やすべきgrantがあれば `clientGrantTypes`（`scripts/deploy-op.mjs`）も更新してください。
 

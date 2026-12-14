@@ -19,6 +19,7 @@
 | `jwt-introspection-response` | JWT Introspection Response | RFC 9701 | なし（既存の `POST /introspect` の応答形式を条件付きで変更） |
 | `rp-initiated-logout` | RP-Initiated Logout | OIDC RP-Initiated Logout 1.0 | `GET`/`POST /logout`、`POST /logout/approve`、Discoveryの `end_session_endpoint` |
 | `dynamic-client-registration` | Dynamic Client Registration | RFC 7591 | `POST /register`、Discoveryの `registration_endpoint` |
+| `wag-draft-02` | Workload Authorization Grant（draft-02） | draft-carleton-workload-authz-grant-02 | `/token` の `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`（`typ: oauth-wag+jwt` のアサーション） |
 
 CLI（`@maronn-openid-connect/cli`）がこれらの機能を自前で生成します。このリポジトリは選択内容を `--enable <feature-id>` として渡すだけで、ルート実装やDiscoveryメタデータは書きません。
 
@@ -57,7 +58,7 @@ CLI（`@maronn-openid-connect/cli`）がこれらの機能を自前で生成し�
 - 検証用の user_code はCLIが生成する `deviceAuthorizationConfig`（`features/device-authorization-grant/`）で有効期限10分・ポーリング間隔5秒・ログイン試行5回までに固定されており、ポータルから調整できる設定項目はありません。
 - `/device` の各POST（`/device`・`/device/login`・`/device/approve`）はCookieバインディングで保護されます（詳しくは生成される `store.ts` のコメントを参照）。これはCLIが常時有効にする防御です（オプション機能だった `transaction-binding` はcli 0.11.0で標準動作に昇格しました）。
 - **永続化が必要です。** 生成コードの `InMemoryDeviceAuthorizationStore`（`store.ts`）は開発用のin-memory実装なので、`templates/cloudflare/persistence.ts` の `createD1DeviceAuthorizationStore` が共有D1版を実装します。レコードは `deviceCode` をキーに `oidc_records`（`kind = 'device-authorization:'`）へ、`userCode` からの逆引き用に `kind = 'device-authorization-user-code:'` の索引レコードを別途持ちます。`consume()` は `DELETE ... RETURNING` の1文で取り出すため、同じ `device_code` を同時に2回ポーリングしても片方しかトークンを得られません（RFC 8628 §3.5 の single use）。
-- `templates/cloudflare/index.ts` は `EXPERIMENTAL_WIRING['device-authorization-grant'].apply()` が `apply.ts` の `c.set('deviceAuthorizationStore', deviceAuthorizationStore)` をD1版優先に書き換えたうえで、entrypointのmiddlewareでD1版を常時 `context` に積みます（この機能を選ばなかったOPでは生成される経路が無いため無害です）。
+- `templates/cloudflare/index.ts` はD1版を `applyOidc()` のオプション（`deviceAuthorizationStore`）として常に渡し、`EXPERIMENTAL_WIRING['device-authorization-grant'].apply()` が `features/device-authorization-grant/feature.ts` の `context` フックをオプションのD1版優先に書き換えます（この機能を選ばなかったOPではフックが無いため無害です）。
 
 ### `id-jag`
 
@@ -80,7 +81,7 @@ CLI（`@maronn-openid-connect/cli`）がこれらの機能を自前で生成し�
 - `/ciba` のログインフォームは、Device Authorization Grantの `/device/login` と同じ理由（ログインCSRF対策）でCookieバインディングを要求します。承認/拒否 (`/ciba/approve`) はOPセッション自体に紐付くためバインディングCookieを使いません（詳しくは生成される `routes/ciba-verification.ts` 冒頭のコメントを参照）。
 - 認可コード等の同時実行対策は`auth_req_id`の使い捨て（`consume()` を `DELETE ... RETURNING` の1文で実行）で担保されます。PAR・Device Authorization Grantと同じパターンです。
 - **永続化が必要です。** 生成コードの `createInMemoryCibaAuthenticationRequestStore` / `createInMemoryCibaLoginTransactionStore`（`store.ts`）は開発用のin-memory実装なので、`templates/cloudflare/persistence.ts` の `createD1CibaAuthenticationRequestStore` / `createD1CibaLoginTransactionStore` が共有D1版を実装します。前者は `oidc_records`（`kind = 'ciba-request:'`）へ `authReqId` をキーに保存し、`listPendingBySubject()` はこの `kind` の範囲を1回のD1クエリで読んでアプリ側で絞り込みます（1利用者あたりの保留上限が `cibaConfig.maxPendingPerSubject`＝最大100件のため、この規模のテーブルでは十分です）。後者は `kind = 'ciba-login-transaction:'` へ `id` をキーに保存します。
-- `templates/cloudflare/index.ts` は両ストアをD1版で常時 `context` に積み、`EXPERIMENTAL_WIRING['ciba'].apply()` が `apply.ts` の2つの `c.set(...)` をD1版優先に書き換えます（この機能を選ばなかったOPでは生成される経路が無いため無害です）。
+- `templates/cloudflare/index.ts` は両ストアのD1版を `applyOidc()` のオプションとして常に渡し、`EXPERIMENTAL_WIRING['ciba'].apply()` が `features/ciba/feature.ts` の `context` フックをオプションのD1版優先に書き換えます（この機能を選ばなかったOPではフックが無いため無害です）。
 
 ### `jwt-introspection-response`
 
@@ -104,9 +105,18 @@ CLI（`@maronn-openid-connect/cli`）がこれらの機能を自前で生成し�
 - `POST /register` にJSONでメタデータを送ると `client_id`（機密クライアントなら `client_secret` も）が発行され、すぐに `/authorize` と `/token` で使えます。Discoveryに `registration_endpoint` が追加されます。
 - 登録は**認証なし（open registration）**です。生成コードの `initialAccessToken` は未設定のままで、ポータルからは指定できません。代わりに1つのOPあたり `maxRegisteredClients`（既定100件）で打ち止めになり、超えると429を返します。
 - 登録済みクライアントは共有D1の `oidc_records`（`kind = dynamic-client:`、期限なし）に保存します（`templates/cloudflare/persistence.ts` の `createD1DynamicClientStore`）。生成コードの既定はインメモリで、Workersではisolateごとに消えてしまうため、`templates/cloudflare/index.ts` が毎リクエスト差し込むD1版を使います。Reaperの `op_id` 単位の削除にそのまま乗ります。
-- 生成される `withDynamicallyRegisteredClients()` は既定でモジュール内のストアを読むため、`EXPERIMENTAL_WIRING['dynamic-client-registration']` が `apply.ts` / `store.ts` を書き換えてリクエストごとのストアを渡します。このパッチが欠けると、登録は成功するのに次のリクエストで `client_id` が解決できなくなります（`test/experimental.test.mjs` が検査します）。
+- 生成される `withDynamicallyRegisteredClients()` は既定でモジュール内のストアを読むため、`EXPERIMENTAL_WIRING['dynamic-client-registration']` が `feature.ts` / `store.ts` を書き換えてリクエストごとのストアを渡します。このパッチが欠けると、登録は成功するのに次のリクエストで `client_id` が解決できなくなります（`test/experimental.test.mjs` が検査します）。
 - cli 0.17から、登録時に `jwks` / `jwks_uri`（`private_key_jwt` や署名付きRequest Object用）と `request_uris` を受け付けます。`jwks_uri` と `request_uris` はOPが取得しに行くURLで、CLIがhttpsの公開ホストに限定します。登録上限を超えた保存の取り消しにストアの `delete()` を使うため、`createD1DynamicClientStore` も `delete()` を実装しています。
 - RFC 7592（登録の更新・削除）は実装されていません。
+
+### `wag-draft-02`
+
+- Workload Authorization Grant（個人ドラフト draft-carleton-workload-authz-grant-02、その**第2版だけ**に従う実装です）の認可サーバー側です。信頼するWorkload Identity Providerが1つのAgent向けに署名したアサーション（`typ: oauth-wag+jwt`）を、`/token` が RFC 7523 の `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` で受け取り、そのAgentのアクセストークン（`sub` は `<登録ID>:<アサーションのsub>`）を発行します。専用エンドポイントは増えません。`resource`（RFC 8707）は必須です。
+- **既定では常に失敗します（fail safe）。** 生成される `features/wag-draft-02/config.ts` の `wagDraft02Config.registrations`（信頼するWorkload Identity Providerと、その鍵・Agentに許す範囲 `permissions`）は空配列で、どのアサーションも `invalid_grant` で拒否します。ポータルからは指定できないため、使うには生成後のファイルを手で編集してください（id-jagの `trustedIdentityProviders` と同じ運用です）。
+- **クライアントの登録は不要で、`clientGrantTypes` にも何も足しません。** ドラフトがAgentごとのクライアント登録を禁じている（§5）ためで、クライアント資格情報なしのリクエストもそのまま処理されます。資格情報を付けた場合はクライアント認証を通ってから同じ処理に進みます（RFC 7523 §3.1）。
+- `/authorize` を経由しないグラントなので、公開スコープの強制はこの機能専用のパッチで行います（下表）。登録の `permissions` がより広いスコープを許していても、作成画面で選ばなかったスコープを要求すると `invalid_scope` になります。`test/experimental.test.mjs` は、テスト用のWorkload Identity Providerを生成物に手で登録したOPで、発行とこの拒否の両方を検査します。
+- Discoveryに `authorization_grant_profiles_supported: ['urn:ietf:params:oauth:grant-profile:wag']` が加わり、`grant_types_supported` に `jwt-bearer` が加わります。どのWorkload Identity Providerを信頼するかは載せません。
+- 新しい永続化は不要です。発行したアクセストークンは既存の `accessTokenStore`（共有D1）に乗ります。`jwksUri` で登録した鍵はisolate内に300秒キャッシュされます。
 
 選択内容は生成時に `src/index.ts` の `EXPERIMENTAL_FEATURES` へ直接埋め込みます。Worker変数として渡すと、あとから消えたり書き換わったりしたときに「PAR必須」のような設定が黙って緩む（fail open）ためです。
 
@@ -119,9 +129,10 @@ CLIの出力にこのリポジトリが当てる変更は次だけです。い�
 | `endpoints/authorize/steps/validate-request.ts` | 作成画面で選んだスコープ以外を `invalid_scope` で拒否（CLI自身の `AuthorizationError` を投げるので、jarm有効時は署名付きJWTのエラー応答にCLIが変換します） |
 | `endpoints/discovery/steps/build-metadata.ts` | `scopes_supported` を選択スコープに差し替え（refresh-token機能が勝手に足す `offline_access` も、選んでいなければ載せません） |
 | `features/par/endpoints/par/steps/validate-request.ts` / `features/par/config.ts` | 同じスコープ検証をpush時にも適用 / 必須モードの反映 |
-| `features/device-authorization-grant/endpoints/device-authorization/steps/validate-request.ts` | 同じスコープ検証を `/device_authorization` にも適用（cli 0.17からステップ関数が `c` を受け取るので、ステップ内で検証します） |
+| `features/device-authorization-grant/endpoints/device-authorization/steps/validate-request.ts` | 同じスコープ検証を `/device_authorization` にも適用 |
 | `features/ciba/endpoints/backchannel-authentication/pipeline.ts` | 同じスコープ検証を `/backchannel_authentication` にも適用 |
-| `features/{par,device-authorization-grant,ciba,dynamic-client-registration}/feature.ts` | featureの `context` フックがin-memoryストアで上書きしないよう、先に積まれたD1版（`c.get(...)`）を優先させる |
+| `features/wag-draft-02/redemption.ts` | 同じスコープ検証を WAG の引き換えにも適用（登録の `permissions` で絞った後） |
+| `features/{par,device-authorization-grant,ciba,dynamic-client-registration}/feature.ts` | featureの `context` フックがin-memoryストアを使わないよう、`applyOidc()` のオプションで渡したD1版（`options.parStore` など）を優先させる |
 | `features/dynamic-client-registration/store.ts` | `withDynamicallyRegisteredClients()` と `withDynamicallyRegisteredClientKeys()`（cli 0.17で追加。登録済みクライアントの公開鍵を引く）がリクエストごとのD1ストアを読めるようにする |
 | `features/client-credentials/steps/dispatch-client-credentials.ts` | 標準機能 `client-credentials` を選んだときだけ。同じスコープ検証を `grant_type=client_credentials` にも適用 |
 | `features/request-object/feature.ts` | 標準機能 `request-object` を選んだときだけ。`requireRequestUriRegistration` を `true` にする（下記） |
@@ -130,6 +141,15 @@ CLIの出力にこのリポジトリが当てる変更は次だけです。い�
 
 - **`client-credentials`**（cli 0.17で標準機能に追加、既定で有効）: `/authorize` を通らないグラントなので、公開スコープの強制は専用のパッチで行います。このグラントはクライアントに**登録されたスコープ**だけを付与するため、`scripts/deploy-op.mjs` はクライアントの `scope` に作成画面で選んだスコープを登録し、confidentialクライアントに限って `grantTypes` へ `client_credentials` を加えます（publicクライアントはCLIが `unauthorized_client` で拒否します）。`openid` と `offline_access` はこのグラントでは要求できず、ID TokenとRefresh Tokenは発行されません。
 - **`request-object`**: cli 0.17から `request_uri`（OIDC Core 1.0 §6.2）も解決するようになり、`/authorize` が渡されたURLを取得します。CLIの既定は「登録なしで任意のhttps URLを取得」ですが、公開されたOPでは `client_id` を知っている誰でもWorkerに任意のURLへリクエストさせられることになるため、`require_request_uri_registration=true` に固定しています（fail safe）。ポータルが登録するクライアントは `request_uris` を持たないので、使えるのはインラインの `request` パラメータだけです。`dynamic-client-registration` で登録したクライアントは自分の `request_uris` を登録できます。PARの `request_uri`（`urn:ietf:params:oauth:request_uri:`）はこの制限の対象外です。`test/optional.test.mjs` が、未登録の `request_uri` で外向きのfetchが起きないことを検査します。
+
+### 選択スコープの受け渡し（cli 0.18以降）
+
+cli 0.18から、ステップ関数はリクエストコンテキスト（`c`）ではなく依存オブジェクト `deps`（`dependencies.ts`）を受け取り、featureの `context` フックも `{ deps, options, stores }` だけを受け取ります。そこで `templates/cloudflare/index.ts` は次の2つで値を渡します。
+
+- **作成画面で選んだスコープ**: `applyOidc()` の `config` に `allowedScopes` として入れます。生成される `createProviderConfig()` は未知のキーもそのまま残すので、どのステップからも `deps.config.allowedScopes` で読めます。上表のスコープ検証パッチはすべてこれを読みます（無ければ `openid` だけ）。
+- **D1版のストア**: `applyOidc()` のオプションに `parStore` などとして入れ、上表の `feature.ts` パッチが `context` フックでそれを優先させます。
+
+生成物の `shared.ts` は `parConfig` などの設定を `globalThis` のレジストリに置きます。本番ではOPごとに別のWorker isolateなので問題ありませんが、1プロセスで複数のOPを読み込むテストでは先に読んだOPの設定が残るため、テストは `test/support/build.mjs` の `importOpWorker()` でレジストリを消してから読み込みます。
 
 CLIの開発用アカウント（`testuser` / `otheruser`）は `development.ts` にあり、`registerDevelopmentUsers()` を呼んだときだけ登録されます。生成コードは呼ばないので、パッチは不要です（`test/static-audit.test.mjs` と `test/persistence.test.mjs` が検査します）。
 
@@ -168,7 +188,7 @@ npm run check             # 更新後に必ず実行
 
 1. **CLIが対応しているか確認する。** `npx @maronn-openid-connect/cli@<version> maronn-oidc --help` の "Experimental features" 行にそのfeature-idがあるか見る。無ければCLIの更新待ちで、カタログは `detected` のままにする（`test/experimental.test.mjs` がこの対応関係を検査します）。
 2. **生成物を読む。** `--enable <feature-id>` を付けて生成し、増えたファイル・設定オブジェクト・Discoveryメタデータを確認する。
-3. **必要なら永続化を足す。** 生成コードがin-memoryストアを持つ場合（PARの `parStore` のように）、`templates/cloudflare/persistence.ts` にD1版を実装し、`templates/cloudflare/index.ts` の middleware で context に入れる。`oidc_records` に新しい `kind` prefixを足せば、Reaperの `op_id` 単位削除にそのまま乗ります。
+3. **必要なら永続化を足す。** 生成コードがin-memoryストアを持つ場合（PARの `parStore` のように）、`templates/cloudflare/persistence.ts` にD1版を実装し、`templates/cloudflare/index.ts` の `d1FeatureStores` に足して `applyOidc()` のオプションで渡す（featureの `context` フックがそれを優先するよう手順4でパッチする）。`oidc_records` に新しい `kind` prefixを足せば、Reaperの `op_id` 単位削除にそのまま乗ります。
 4. **生成側に登録する。** `scripts/generate-op.mjs` の `EXPERIMENTAL_WIRING` にエントリを足す。ポータルから設定を渡す場合は `apply(sources, options)` の中で `replaceOnce` を使い、生成コードの設定オブジェクトを書き換える。クライアントの `grantTypes` に増やすべきgrantがあれば `clientGrantTypes`（`scripts/deploy-op.mjs`）も更新する。
 5. **カタログを仕上げる。** `experimental-features.json` の当該エントリを `status: "supported"` にし、`label` / `spec` / `summary` / `endpoints` / `options` を埋める。仕様書やこのドキュメントへのリンクを出したい場合は `links` も書く（任意。書き方は [docs/choices.md](choices.md)）。ポータルUIはこのカタログから生成されるので、UIコードの変更は不要です。**手順4より先に `supported` にしないこと**（ポータルは `supported` を無条件に出すため、配線が無いとユーザーの作成枠を消費したうえでCIで失敗します）。
 6. **テストを足す。** `test/experimental.test.mjs` に倣い、生成→バンドル→リクエストまで通すテストを書く。

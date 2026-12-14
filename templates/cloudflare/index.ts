@@ -67,24 +67,32 @@ function createWorkerApp(env: Env): Hono<{ Bindings: Env; Variables: Record<stri
   const clientResolver = { findClient: async (clientId: string) => clientId === client.clientId ? client : null };
 
   app.use('*', async (c, next) => {
-    c.set('allowedScopes', scopes);
-    // applyOidc only falls back to the generated in-memory PAR / device authorization
-    // stores when nothing is already in context, so seed the D1-backed ones here (see
-    // scripts/generate-op.mjs). Harmless to set when the corresponding experimental
-    // feature was not selected: the generated routes that would read it do not exist.
-    c.set('parStore', createD1ParStore(env.DB, env.OP_ID));
-    c.set('deviceAuthorizationStore', createD1DeviceAuthorizationStore(env.DB, env.OP_ID));
-    c.set('cibaAuthenticationRequestStore', createD1CibaAuthenticationRequestStore(env.DB, env.OP_ID));
-    c.set('cibaLoginTransactionStore', createD1CibaLoginTransactionStore(env.DB, env.OP_ID));
-    c.set('dynamicClientStore', createD1DynamicClientStore(env.DB, env.OP_ID));
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'no-referrer');
     c.header('X-Frame-Options', 'DENY');
     await next();
   });
 
+  // The generated in-memory PAR / device authorization / CIBA / dynamic client stores would
+  // forget everything on the next isolate. Since cli 0.18 a feature's context hook reads the
+  // applyOidc options rather than the request context, and scripts/generate-op.mjs patches
+  // each hook to prefer the D1-backed store given here. Harmless when the corresponding
+  // experimental feature was not selected: no hook reads it. Spread in so the generated
+  // ApplyOidcOptions type, which does not declare them, stays satisfied.
+  const d1FeatureStores = {
+    parStore: createD1ParStore(env.DB, env.OP_ID),
+    deviceAuthorizationStore: createD1DeviceAuthorizationStore(env.DB, env.OP_ID),
+    cibaAuthenticationRequestStore: createD1CibaAuthenticationRequestStore(env.DB, env.OP_ID),
+    cibaLoginTransactionStore: createD1CibaLoginTransactionStore(env.DB, env.OP_ID),
+    dynamicClientStore: createD1DynamicClientStore(env.DB, env.OP_ID),
+  };
+
   applyOidc(app, {
-    config: { issuer: env.OP_ISSUER },
+    // allowedScopes is not a CLI setting: createProviderConfig() keeps unknown keys, so the
+    // publisher's scope selection reaches every step through deps.config, where the patches
+    // of scripts/generate-op.mjs enforce it (and discovery advertises it).
+    config: { issuer: env.OP_ISSUER, allowedScopes: scopes } as { issuer: string },
+    ...d1FeatureStores,
     signingKeyProvider: signingKeyProvider(env.OIDC_SIGNING_JWK),
     clientResolver,
     tokenClientResolver: clientResolver,

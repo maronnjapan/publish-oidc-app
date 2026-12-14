@@ -15,6 +15,7 @@
     "request-object": false,
     "form-post-response-mode": false,
     "implicit-flow": false,
-    "hybrid-flow": false
+    "hybrid-flow": false,
+    "oauth-authorization-server-metadata": true
   }
 }

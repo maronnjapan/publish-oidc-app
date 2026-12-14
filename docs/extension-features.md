@@ -7,16 +7,16 @@
 | 標準機能 | `Features (all enabled by default):` | 有効 | CLI | ID一覧は `FEATURE_NAMES` / `FEATURES` に直接列挙。説明とリンクだけ `portal-choices.json`（[docs/choices.md](choices.md)） |
 | オプション機能 | `Optional features (disabled by default):` | 無効 | CLI | `optional-features.json`（[docs/optional-features.md](optional-features.md)） |
 | 試験的な機能 | `Experimental features (disabled by default):` | 無効 | `@maronn-openid-connect/experimental` | `experimental-features.json`（[docs/experimental.md](experimental.md)） |
-| **拡張機能** | `Extension features (disabled by default):` | 無効 | CLI＋機能ごとの別package | `extension-features.json` |
+| **拡張機能** | `Extension features (disabled by default):` | 無効 | CLI（＋機能によっては別package） | `extension-features.json` |
 | カスタムスコープ | `Custom scopes (none declared by default):` | 無効 | CLI（`--scope`） | カタログなし（[docs/custom-scopes.md](custom-scopes.md)） |
 
-このドキュメントは**拡張機能**を扱います。外部サービスとの連携で、機能ごとに専用のnpm packageを持ちます（いまは `google-login` だけ）。
+このドキュメントは**拡張機能**を扱います。既定では無効の安定機能で、多くは外部サービスとの連携のために機能ごとに専用のnpm packageを持ちます（`google-login`）。cli 0.20で加わった `dpop` のように、CLIだけで生成されてpackageを持たないものもあります（カタログの `package` は `null`）。
 
 ## 他の分類との違い
 
 - **安定機能です。** experimentalと違い「動作が不安定かもしれない」旨の注記は付けません。experimentalの警告文を流用しないでください（逆に、experimentalの警告を弱めることもしないでください）。
 - **連携先での設定が要ります。** そのためポータルでは、オプション機能と同じく既定で**折りたたんだ** `<details>` に置きます（`test/portal-ui.test.mjs` が `open` 属性が付いていないことを検査します）。
-- **別packageを依存に持ちます。** 生成コードがそのpackageをimportするので、`package.json` の `dependencies` と `config.maronnOidc…` に固定バージョンで入れ、`scripts/check-package-updates.mjs` の `TRACKED_PACKAGES` に載せます。`npm run packages:update` が他のpackageと一緒に上げます。
+- **別packageを依存に持つことがあります。** 持つ場合は生成コードがそのpackageをimportするので、`package.json` の `dependencies` と `config.maronnOidc…` に固定バージョンで入れ、`scripts/check-package-updates.mjs` の `TRACKED_PACKAGES` に載せます。`npm run packages:update` が他のpackageと一緒に上げます。
 - **入力欄を持てます。** 他の2つのカタログのoptionは真偽値だけですが、拡張機能のoptionは `type: "text"` を宣言できます（`pattern` 必須）。値はポータル・Worker・生成スクリプトの3箇所で同じ `pattern` に通され、機能を選んだのに空のままだと拒否されます。
 - **作成完了画面に連携先での手順を出せます。** カタログの `after_create` に書いた文章が、有効にした機能についてだけ出ます（`{op_url}` はOPのURLに置き換わります）。
 - **検出元がレジストリではなくCLIの `--help` です。** optionalと同じく `npm run packages:update` に `--skip-cli-features` を付けた実行ではこの分類を判定できません。ルーティーンタスクは付けずに実行してください。
@@ -26,6 +26,7 @@
 | feature-id | 内容 | package | 追加されるもの |
 |---|---|---|---|
 | `google-login` | ログイン画面の「Sign in with Google」 | `@maronn-openid-connect/google-login` | `POST /login/google` |
+| `dpop` | DPoP（RFC 9449）による送信者制約付きトークン | なし（CLIが `features/dpop/` に生成） | なし（`/token`・`/userinfo`・`/authorize` の挙動とDiscoveryの `dpop_signing_alg_values_supported`） |
 
 ### `google-login`
 
@@ -51,6 +52,15 @@ CLIやpackageを上げたときは、`test/extension.test.mjs` が「署名違�
 - Googleアカウントから作ったユーザーは `templates/cloudflare/persistence.ts` の `createD1UserStore().linkFederatedIdentity()` が、CLIの `--db kv` ストアへ委譲して `oidc_records`（`kind = 'oidc:user:'` / `'oidc:federated_identity:'`）へ保存します。サブジェクトはGoogleの `sub` ごとにCLIが発行するランダムなUUIDで、Googleが申告したプロフィール・メールのclaimだけをコピーします。どちらも `op_id` 単位なのでReaperの回収にそのまま乗ります。
 - ポータルのアカウントとGoogleのアカウントは同じ `getClaims()` で引かれます（先にポータル側、無ければCLIのストア）。UUIDのサブジェクトはポータルのユーザー名として使えない形なので衝突しません（`test/extension.test.mjs`）。
 
+### `dpop`
+
+- `/token` に `DPoP` ヘッダー（DPoP proof）を付けたリクエストには、その鍵に束縛したアクセストークン（`cnf.jkt`、`token_type: DPoP`）を発行します。publicクライアントならRefresh Tokenも束縛されます。proofの無いリクエストは従来どおりBearerです。
+- `/userinfo` は束縛されたトークンを `Authorization: DPoP <token>` と同じ鍵のproofでだけ受け付け、Bearerとしての提示は401で拒否します。`/authorize` の `dpop_jkt` で認可コードを鍵に束縛することもでき、`par` を併用すればPARのproofでも束縛できます。`dynamic-client-registration` を併用すると `dpop_bound_access_tokens` も登録できます。
+- **packageは不要で、ポータルで入力する項目もありません。** 安定機能なので試験的な機能の注意書きは付けません。
+- proofの `jti` の再利用拒否（RFC 9449 §11.1）は、`private_key_jwt` と同じ `clientAssertionJtiStore` を使います。このストアは他のストアと同じく共有D1にあるので、isolateをまたいでも同じproofは2回通りません（`test/extension.test.mjs` が検査します）。新しい永続化は不要で、`EXTENSION_WIRING.dpop` は空の `apply()` です。
+- **nonce（`DPoP-Nonce`）は使いません。** CLIの既定どおり `dpopNonceRequiredAtAuthorizationServer` / `dpopNonceRequiredAtResourceServer` は `false` です。有効にするとWorkerのisolateごとに鍵が変わり、別isolateが出したnonceを受け付けられなくなるため、有効にするなら全isolateで同じ `dpopNonceSecret`（32バイト以上）を渡す配線が要ります。
+- ポータルが登録するクライアントは `dpopBoundAccessTokens` を持たないので、proofなしのトークン要求も拒否されません。
+
 ## 新しい拡張機能を配線する手順
 
 `npm run packages:update` は `--help` に現れた未知のIDを `extension-features.json` へ `status: "detected"` として追記します。この状態ではポータルに出ません。選択できるようにするには次を行います。
@@ -63,7 +73,7 @@ CLIやpackageを上げたときは、`test/extension.test.mjs` が「署名違�
    diff -ru /tmp/base /tmp/with
    ```
 
-2. **packageを依存に入れる。** `npm install --save-exact <package>@<version>` のあと、`package.json` の `config` に `maronnOidc…` を足し、`scripts/check-package-updates.mjs` の `TRACKED_PACKAGES` に載せます。`package-lock.json` は手で編集しないでください。
+2. **packageを依存に入れる（packageを持つ機能だけ）。** カタログの `package` は持たなければ `null` にします。`npm install --save-exact <package>@<version>` のあと、`package.json` の `config` に `maronnOidc…` を足し、`scripts/check-package-updates.mjs` の `TRACKED_PACKAGES` に載せます。`package-lock.json` は手で編集しないでください。
 3. **Workersで動くか確認する。** 生成物を `bundle()` に通し、`workerd`（`npm i workerd` で入ります）で実際にロードしてみます。Node前提のpackage（`google-auth-library` など）はここで落ちます。落ちたら、`bundle()` の `alias` で差し替えるか、同じ契約の実装を `templates/cloudflare/` に置いて生成アプリのオプションへ注入してください。
 4. **必要なら永続化を足す。** 生成コードがin-memoryストアを持つ場合は `templates/cloudflare/persistence.ts` にD1版を実装します。`oidc_records` に新しい `kind` prefixを足せば、Reaperの `op_id` 単位削除にそのまま乗ります。
 5. **生成側に登録する。** `scripts/generate-op.mjs` の `EXTENSION_WIRING` にエントリを足します。`apply(sources, options)` は生成コードの書き換え、`files` は生成ディレクトリへコピーするテンプレート、`entrypoint(source, options)` は `templates/cloudflare/index.ts` への差し込みです（実行時に必要な設定はエントリポイントでしか渡せません）。いずれもマーカー不一致は例外で落ちます。

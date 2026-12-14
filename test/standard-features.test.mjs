@@ -4,23 +4,23 @@ import { webcrypto } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
 
 import { clientGrantTypes } from "../scripts/deploy-op.mjs";
 import { generateOp } from "../scripts/generate-op.mjs";
 import { bundle } from "../scripts/lib.mjs";
+import { importOpWorker } from "./support/build.mjs";
 import { MemoryD1, signingEnvironment } from "./support/d1-mock.mjs";
 
 const opId = "maronn-op-flows123456";
 const issuer = `https://${opId}.example.workers.dev`;
 
-async function discoveryOf(configPath) {
+async function discoveryOf(configPath, wellKnown = "openid-configuration") {
   const generated = await generateOp(opId, path.resolve(configPath));
   const code = await bundle(generated.entryPoint, { absWorkingDir: generated.appDirectory });
   const temporary = await mkdtemp(path.join(os.tmpdir(), "standard-features-worker-"));
   const modulePath = path.join(temporary, "worker.mjs");
   await writeFile(modulePath, code);
-  const worker = await import(`${pathToFileURL(modulePath).href}?${Date.now()}`);
+  const worker = await importOpWorker(modulePath);
   const keyPair = await webcrypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
   const privateJwk = await webcrypto.subtle.exportKey("jwk", keyPair.privateKey);
   const env = {
@@ -31,7 +31,7 @@ async function discoveryOf(configPath) {
     OIDC_SIGNING_JWK: JSON.stringify({ ...privateJwk, alg: "RS256", use: "sig", kid: "test-key" }),
     OIDC_CLIENT_CONFIG: JSON.stringify({ clientId: "client_test123456789", clientSecret: "test-secret-that-is-long-enough-for-validation", redirectUris: ["https://client.example/callback"], clientType: "confidential", grantTypes: ["authorization_code"], tokenEndpointAuthMethods: ["client_secret_post"] }),
   };
-  const response = await worker.default.fetch(new Request(`${issuer}/.well-known/openid-configuration`), env, { waitUntil() {}, passThroughOnException() {} });
+  const response = await worker.default.fetch(new Request(`${issuer}/.well-known/${wellKnown}`), env, { waitUntil() {}, passThroughOnException() {} });
   assert.equal(response.status, 200);
   return response.json();
 }
@@ -44,7 +44,21 @@ test("form-post-response-mode, implicit-flow and hybrid-flow are generated and a
   assert.ok(on.response_types_supported.includes("id_token"));
   assert.ok(on.response_types_supported.includes("code id_token"));
   assert.deepEqual(on.scopes_supported, ["openid", "profile", "email"]);
+});
 
+// oauth-authorization-server-metadata became a standard (default-on) feature in cli 0.20.0.
+test("oauth-authorization-server-metadata serves the same metadata at RFC 8414's well-known URI, with the publisher's scopes", async () => {
+  const openid = await discoveryOf("test/fixtures/op-config-flows.json");
+  const oauth = await discoveryOf("test/fixtures/op-config-flows.json", "oauth-authorization-server");
+  assert.equal(oauth.issuer, issuer);
+  assert.equal(oauth.token_endpoint, `${issuer}/token`);
+  assert.deepEqual(oauth.scopes_supported, ["openid", "profile", "email"]);
+  assert.deepEqual(oauth, openid);
+});
+
+test("oauth-authorization-server-metadata is not served when switched off", async () => {
+  const { fetchWorker, opIssuer } = await m2mWorker(m2mConfig);
+  assert.equal((await fetchWorker(`${opIssuer}/.well-known/oauth-authorization-server`)).status, 404);
 });
 
 // client-credentials became a standard (default-on) feature in cli 0.17.0.
@@ -56,7 +70,7 @@ const m2mConfig = {
   client_id: "client_m2m1234567890",
   client_secret: "m2m-secret-that-is-long-enough-for-testing",
   scopes: ["openid", "profile", "reports.read"],
-  features: { pkce: true, "refresh-token": false, "client-credentials": true, introspection: false, revocation: false, "request-object": false, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false },
+  features: { pkce: true, "refresh-token": false, "client-credentials": true, introspection: false, revocation: false, "request-object": false, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false, "oauth-authorization-server-metadata": false },
 };
 
 async function m2mWorker(config) {
@@ -66,12 +80,13 @@ async function m2mWorker(config) {
   const generated = await generateOp(config.op_id, configPath);
   const modulePath = path.join(temporary, "worker.mjs");
   await writeFile(modulePath, await bundle(generated.entryPoint, { absWorkingDir: generated.appDirectory }));
-  const worker = await import(`${pathToFileURL(modulePath).href}?${Date.now()}`);
+  const worker = await importOpWorker(modulePath);
   const opIssuer = `https://${config.op_id}.example.workers.dev`;
   const env = await signingEnvironment(opIssuer, config.op_id, config, new MemoryD1());
   const token = (fields) => worker.default.fetch(new Request(`${opIssuer}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "client_credentials", client_id: config.client_id, ...(config.client_secret ? { client_secret: config.client_secret } : {}), ...fields }) }), env, { waitUntil() {}, passThroughOnException() {} });
-  const discovery = await (await worker.default.fetch(new Request(`${opIssuer}/.well-known/openid-configuration`), env, { waitUntil() {}, passThroughOnException() {} })).json();
-  return { token, discovery };
+  const fetchWorker = (url) => worker.default.fetch(new Request(url), env, { waitUntil() {}, passThroughOnException() {} });
+  const discovery = await (await fetchWorker(`${opIssuer}/.well-known/openid-configuration`)).json();
+  return { token, discovery, fetchWorker, opIssuer };
 }
 
 test("client-credentials issues an access token to the confidential client, within the publisher's scopes", async () => {

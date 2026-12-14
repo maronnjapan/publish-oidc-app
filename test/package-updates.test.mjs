@@ -78,9 +78,9 @@ test("the Extension group is read, so its ids are compared like the other opt-in
   const { readExtensionCatalog } = await import("../scripts/lib.mjs");
   assert.match(CLI_HELP, /^Extension features \(disabled by default\): google-login$/m);
   const catalog = await readExtensionCatalog();
-  assert.deepEqual(compareCatalogToCli(catalog, ["google-login"]).added, []);
-  assert.deepEqual(compareCatalogToCli(catalog, ["google-login", "github-login"]).added, ["github-login"]);
-  assert.deepEqual(compareCatalogToCli(catalog, []).ungeneratable, ["google-login"]);
+  assert.deepEqual(compareCatalogToCli(catalog, ["google-login", "dpop"]).added, []);
+  assert.deepEqual(compareCatalogToCli(catalog, ["google-login", "dpop", "github-login"]).added, ["github-login"]);
+  assert.deepEqual(compareCatalogToCli(catalog, []).ungeneratable.sort(), ["dpop", "google-login"]);
 });
 
 test("the standard scopes embedded in the Custom scopes section are read out, or null when absent", () => {

@@ -165,6 +165,15 @@
           "links": [
             { "label": "OIDC Core 1.0 §3.3", "url": "https://openid.net/specs/openid-connect-core-1_0.html#HybridFlowAuth" }
           ]
+        },
+        {
+          "id": "oauth-authorization-server-metadata",
+          "label": "OAuth Authorization Server Metadata",
+          "default": true,
+          "summary": "Discoveryと同じメタデータを GET /.well-known/oauth-authorization-server でも公開します。OAuth 2.0のクライアントライブラリが設定を自動取得するときに使います。",
+          "links": [
+            { "label": "RFC 8414", "url": "https://datatracker.ietf.org/doc/html/rfc8414" }
+          ]
         }
       ]
     }

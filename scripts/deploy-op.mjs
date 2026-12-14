@@ -19,7 +19,7 @@ import {
 } from "./lib.mjs";
 import { generateOp } from "./generate-op.mjs";
 
-const FEATURES = ["pkce", "refresh-token", "client-credentials", "introspection", "revocation", "request-object", "form-post-response-mode", "implicit-flow", "hybrid-flow"];
+const FEATURES = ["pkce", "refresh-token", "client-credentials", "introspection", "revocation", "request-object", "form-post-response-mode", "implicit-flow", "hybrid-flow", "oauth-authorization-server-metadata"];
 
 function parseRequestConfig(row, opId) {
   if (!row || row.op_id !== opId || typeof row.config_json !== "string") throw new Error("deployment request/config was not found");

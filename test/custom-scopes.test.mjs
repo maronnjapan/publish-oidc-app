@@ -4,9 +4,9 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
 import { generateOp } from "../scripts/generate-op.mjs";
 import { bundle } from "../scripts/lib.mjs";
+import { importOpWorker } from "./support/build.mjs";
 import { transactionFields, withCookieJar } from "./support/cookie-jar.mjs";
 import { MemoryD1, base64Url, signingEnvironment } from "./support/d1-mock.mjs";
 
@@ -26,7 +26,7 @@ const config = {
   client_id: "client_scope123456789",
   client_secret: "custom-scope-secret-long-enough-for-testing",
   scopes: ["openid", "reports.read", "reports.write"],
-  features: { pkce: true, "refresh-token": false, "client-credentials": false, introspection: false, revocation: false, "request-object": false, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false },
+  features: { pkce: true, "refresh-token": false, "client-credentials": false, introspection: false, revocation: false, "request-object": false, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false, "oauth-authorization-server-metadata": false },
 };
 
 const temporary = await mkdtemp(path.join(os.tmpdir(), "oidc-custom-scope-test-"));
@@ -35,7 +35,7 @@ await writeFile(configPath, JSON.stringify(config));
 const generated = await generateOp(opId, configPath);
 const workerPath = path.join(temporary, "worker.mjs");
 await writeFile(workerPath, await bundle(generated.entryPoint, { absWorkingDir: generated.appDirectory }));
-const worker = await import(`${pathToFileURL(workerPath).href}?${Date.now()}`);
+const worker = await importOpWorker(workerPath);
 const context = { waitUntil() {}, passThroughOnException() {} };
 
 test("the generator declares the custom scopes to the CLI and records them in op.json", async () => {

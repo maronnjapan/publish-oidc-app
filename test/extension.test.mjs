@@ -5,10 +5,10 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { EXTENSION_WIRING, generateOp, parseExtensionSelection } from "../scripts/generate-op.mjs";
 import { bundle, readExtensionCatalog, supportedFeatures } from "../scripts/lib.mjs";
+import { importOpWorker } from "./support/build.mjs";
 import { transactionFields, withCookieJar } from "./support/cookie-jar.mjs";
 import { MemoryD1, base64Url, signingEnvironment } from "./support/d1-mock.mjs";
 
@@ -21,7 +21,7 @@ const config = {
   client_id: "client_ext123456789",
   client_secret: "extension-secret-long-enough-for-testing",
   scopes: ["openid", "profile", "email"],
-  features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false },
+  features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false, "oauth-authorization-server-metadata": true },
 };
 
 const GOOGLE_CLIENT_ID = "1234567890-testclient.apps.googleusercontent.com";
@@ -38,7 +38,7 @@ async function buildWorker(opId, extension) {
   const generated = await generateOp(opId, configPath);
   const workerPath = path.join(temporary, `${opId}.mjs`);
   await writeFile(workerPath, await bundle(generated.entryPoint, { absWorkingDir: generated.appDirectory }));
-  const worker = await import(`${pathToFileURL(workerPath).href}?${Date.now()}`);
+  const worker = await importOpWorker(workerPath);
   const issuer = `https://${opId}.example.workers.dev`;
   const context = { waitUntil() {}, passThroughOnException() {} };
   return {
@@ -56,6 +56,7 @@ async function buildWorker(opId, extension) {
 const google = await buildWorker("maronn-op-google123456", { "google-login": { clientId: GOOGLE_CLIENT_ID } });
 const strictGoogle = await buildWorker("maronn-op-googlestrict1", { "google-login": { clientId: GOOGLE_CLIENT_ID, requireVerifiedEmail: true } });
 const plain = await buildWorker("maronn-op-noextension1", {});
+const dpop = await buildWorker("maronn-op-dpop12345678", { dpop: {} });
 
 // A stand-in for Google: one signing key, served from the certs URL the verifier fetches.
 const googleKey = await webcrypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
@@ -111,13 +112,15 @@ function googleCallback(flow, issuer, credential, { cookie = `g_csrf_token=${CSR
 test("the catalog only advertises extension features the CLI and the generator both know", async () => {
   const catalog = await readExtensionCatalog();
   const supported = supportedFeatures(catalog);
-  assert.deepEqual(supported.map((feature) => feature.id).sort(), ["google-login"]);
+  assert.deepEqual(supported.map((feature) => feature.id).sort(), ["dpop", "google-login"]);
   const cliFeatures = await readFile("node_modules/@maronn-openid-connect/cli/dist/registry.js", "utf8");
   const rootPackage = JSON.parse(await readFile("package.json", "utf8"));
   for (const feature of supported) {
     assert.ok(Object.prototype.hasOwnProperty.call(EXTENSION_WIRING, feature.id), `${feature.id} has no EXTENSION_WIRING entry (docs/extension-features.md)`);
     assert.match(cliFeatures, new RegExp(`'${feature.id}'`), `${feature.id} is not in the pinned CLI's EXTENSION_FEATURES`);
-    // Each extension is a package the generated code imports, so it has to be installed and pinned.
+    // An extension the CLI generates by itself (dpop) names no package.
+    if (feature.package === null) continue;
+    // Otherwise it is a package the generated code imports, so it has to be installed and pinned.
     assert.ok(rootPackage.dependencies[feature.package], `${feature.package} must be a dependency`);
     assert.match(rootPackage.config[feature.package === "@maronn-openid-connect/google-login" ? "maronnOidcGoogleLogin" : ""] ?? "", new RegExp(`^${feature.package}@\\d+\\.\\d+\\.\\d+$`));
   }
@@ -251,4 +254,67 @@ test("the D1 overlay and the Workers verifier type-check against the contract th
   const tsconfig = JSON.parse(await readFile(path.join(google.generated.appDirectory, "tsconfig.json"), "utf8"));
   assert.deepEqual(tsconfig.include, ["src/oidc-provider/persistence.ts", "src/oidc-provider/google-id-token-verifier.ts"]);
   await execFile("npx", ["tsc", "-p", google.generated.appDirectory], { cwd: process.cwd() });
+});
+
+/** A DPoP proof JWT (RFC 9449 §4.2) for one request, signed with `key`. */
+async function dpopProof(key, htm, htu, { accessToken, jti = webcrypto.randomUUID() } = {}) {
+  const jwk = await webcrypto.subtle.exportKey("jwk", key.publicKey);
+  const header = { typ: "dpop+jwt", alg: "ES256", jwk: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y } };
+  const ath = accessToken ? base64Url(new Uint8Array(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(accessToken)))) : undefined;
+  const signingInput = `${encode(header)}.${encode({ jti, htm, htu, iat: Math.floor(Date.now() / 1000), ...(ath ? { ath } : {}) })}`;
+  const signature = new Uint8Array(await webcrypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, new TextEncoder().encode(signingInput)));
+  return `${signingInput}.${base64Url(signature)}`;
+}
+
+/** Password login + consent on `target`, then the code redeemed at /token with `headers`. */
+async function passwordFlowToken(target, state, headers = {}) {
+  const flow = await startFlow(target, state);
+  const loginUrl = new URL(flow.loginHtml.match(/<form[^>]*action="([^"]+)"/)?.[1]?.replaceAll("&amp;", "&") ?? "/login", target.issuer);
+  const login = await flow.fetchWorker(new Request(loginUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...Object.fromEntries([...flow.loginHtml.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)].map(([, name, value]) => [name, value])), username: "alice", password: "password-123" }) }));
+  assert.equal(login.status, 302, await login.clone().text());
+  const consentUrl = new URL(login.headers.get("location"), target.issuer);
+  const consentHtml = await (await flow.fetchWorker(new Request(consentUrl))).text();
+  const consent = await flow.fetchWorker(new Request(consentUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...transactionFields(consentUrl), csrf_token: csrfFrom(consentHtml), action: "approve" }) }));
+  const code = new URL(consent.headers.get("location")).searchParams.get("code");
+  assert.ok(code, `no authorization code after consent (${consent.status})`);
+  const response = await flow.fetchWorker(new Request(`${target.issuer}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: config.redirect_url, client_id: config.client_id, client_secret: config.client_secret, code_verifier: flow.verifier }) }));
+  return { flow, response };
+}
+
+test("dpop: discovery advertises the proof algorithms only when enabled", async () => {
+  const { fetch: fetchWorker } = await dpop.client();
+  const metadata = await (await fetchWorker(new Request(`${dpop.issuer}/.well-known/openid-configuration`))).json();
+  assert.ok(metadata.dpop_signing_alg_values_supported.includes("ES256"));
+  const { fetch: plainFetch } = await plain.client();
+  const plainMetadata = await (await plainFetch(new Request(`${plain.issuer}/.well-known/openid-configuration`))).json();
+  assert.equal("dpop_signing_alg_values_supported" in plainMetadata, false);
+});
+
+test("dpop: a proof at /token binds the access token to its key, which UserInfo then demands", async () => {
+  const key = await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const { flow, response } = await passwordFlowToken(dpop, "dpop-bound", { DPoP: await dpopProof(key, "POST", `${dpop.issuer}/token`) });
+  assert.equal(response.status, 200, await response.clone().text());
+  const tokens = await response.json();
+  assert.equal(tokens.token_type, "DPoP");
+
+  const userinfo = (headers) => flow.fetchWorker(new Request(`${dpop.issuer}/userinfo`, { headers }));
+  const proven = await userinfo({ authorization: `DPoP ${tokens.access_token}`, DPoP: await dpopProof(key, "GET", `${dpop.issuer}/userinfo`, { accessToken: tokens.access_token }) });
+  assert.equal(proven.status, 200, await proven.clone().text());
+  assert.ok((await proven.json()).sub);
+
+  // RFC 9449 §7.2: a bound token is not a Bearer token.
+  assert.equal((await userinfo({ authorization: `Bearer ${tokens.access_token}` })).status, 401);
+  // A proof from another key does not prove possession of this one.
+  const other = await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  assert.equal((await userinfo({ authorization: `DPoP ${tokens.access_token}`, DPoP: await dpopProof(other, "GET", `${dpop.issuer}/userinfo`, { accessToken: tokens.access_token }) })).status, 401);
+  // RFC 9449 §11.1: a proof is single use; its jti is remembered in the shared D1.
+  const replayed = await dpopProof(key, "GET", `${dpop.issuer}/userinfo`, { accessToken: tokens.access_token, jti: "replayed-jti" });
+  assert.equal((await userinfo({ authorization: `DPoP ${tokens.access_token}`, DPoP: replayed })).status, 200);
+  assert.equal((await userinfo({ authorization: `DPoP ${tokens.access_token}`, DPoP: replayed })).status, 401);
+});
+
+test("dpop: without a proof the tokens stay Bearer", async () => {
+  const { response } = await passwordFlowToken(dpop, "dpop-bearer");
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal((await response.json()).token_type, "Bearer");
 });

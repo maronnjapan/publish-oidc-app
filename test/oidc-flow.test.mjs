@@ -4,9 +4,9 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
 import { generateOp } from "../scripts/generate-op.mjs";
 import { bundle } from "../scripts/lib.mjs";
+import { importOpWorker } from "./support/build.mjs";
 import { transactionFields, withCookieJar } from "./support/cookie-jar.mjs";
 import { MemoryD1, base64Url, signingEnvironment } from "./support/d1-mock.mjs";
 
@@ -20,7 +20,7 @@ const config = {
   client_id: "client_flow123456789",
   client_secret: "flow-secret-that-is-long-enough-for-testing",
   scopes: ["openid", "profile", "email"],
-  features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false },
+  features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false, "oauth-authorization-server-metadata": true },
 };
 
 const temporary = await mkdtemp(path.join(os.tmpdir(), "oidc-flow-test-"));
@@ -29,7 +29,7 @@ await writeFile(configPath, JSON.stringify(config));
 const generated = await generateOp(opId, configPath);
 const workerPath = path.join(temporary, "worker.mjs");
 await writeFile(workerPath, await bundle(generated.entryPoint, { absWorkingDir: generated.appDirectory }));
-const worker = await import(`${pathToFileURL(workerPath).href}?${Date.now()}`);
+const worker = await importOpWorker(workerPath);
 
 const context = { waitUntil() {}, passThroughOnException() {} };
 

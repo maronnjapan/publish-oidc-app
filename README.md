@@ -16,7 +16,7 @@ OpenID ConnectやOAuthまわりで調べたことはブログに書いていま�
 ## 主な機能
 
 - Worker 1個につきOP 1個を発行し、Workerのサブドメインラベル（例: `maronn-op-abc...`）をOP IDと共有D1の名前空間キーに使用
-- 作成画面でリダイレクトURL、`openid`に加えるスコープ、標準の6スコープ以外の任意のカスタムスコープ（`--scope`、[docs/custom-scopes.md](docs/custom-scopes.md)）、`public`/`confidential`、PKCE・Refresh Token・Client Credentials・Introspection・Revocation・Request Object・Form Post Response Mode・Implicit Flow・Hybrid Flowを選択
+- 作成画面でリダイレクトURL、`openid`に加えるスコープ、標準の6スコープ以外の任意のカスタムスコープ（`--scope`、[docs/custom-scopes.md](docs/custom-scopes.md)）、`public`/`confidential`、PKCE・Refresh Token・Client Credentials・Introspection・Revocation・Request Object・Form Post Response Mode・Implicit Flow・Hybrid Flow・OAuth Authorization Server Metadata（RFC 8414）を選択
 - `@maronn-openid-connect/experimental`の試験的な機能（PAR / RFC 9126、Token Exchange / RFC 8693、JARM、Device Authorization Grant / RFC 8628、ID-JAG / Cross-App Access、CIBA / CIBA Core 1.0、JWT Introspection Response / RFC 9701）を機能単位で選択（安定していない旨を作成画面と作成完了画面に明示）
 - CLI本体のオプション機能（既定で無効な安定機能。認可トランザクションのブラウザ束縛）を機能単位で選択（既定では折りたたみ表示）
 - CLIの拡張機能（既定で無効な安定機能。Googleでログイン）を機能単位で選択（既定では折りたたみ表示。GoogleのOAuthクライアントIDの入力が必要）
@@ -165,6 +165,7 @@ Discoveryは各OPの`/.well-known/openid-configuration`、JWKSは`/.well-known/j
 | `jwt-introspection-response` | JWT Introspection Response | RFC 9701 | なし（`POST /introspect`の応答形式を条件付きで変更） |
 | `rp-initiated-logout` | RP-Initiated Logout | OIDC RP-Initiated Logout 1.0 | `/logout`、`POST /logout/approve` |
 | `dynamic-client-registration` | Dynamic Client Registration | RFC 7591 | `POST /register` |
+| `wag-draft-02` | Workload Authorization Grant（draft-02） | draft-carleton-workload-authz-grant-02 | `/token`の`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`（`typ: oauth-wag+jwt`のアサーション） |
 
 **これらはAPIが安定しておらず、他の機能より適切に動作しない可能性が高い**ため、動作検証用途に限ってください。マイナーリリースでも破壊的変更や削除が起こり得ます。同じ注記を作成画面と作成完了画面にも表示します。
 
@@ -178,11 +179,12 @@ CLIの機能トグルは4分類あります。既定で有効な標準機能、�
 
 ## 拡張機能
 
-既定で無効な**安定機能**のうち、機能ごとに専用のnpm packageを持つ連携です。experimentalのような注記は付きません。
+既定で無効な**安定機能**のうち、CLIが「Extension features」として分類しているものです。多くは機能ごとに専用のnpm packageを持つ連携で、`dpop` のようにCLIだけで生成されるものもあります。experimentalのような注記は付きません。
 
 | feature-id | 内容 | package | 追加されるもの |
 |---|---|---|---|
 | `google-login` | ログイン画面の「Sign in with Google」 | `@maronn-openid-connect/google-login` | `POST /login/google` |
+| `dpop` | DPoP（RFC 9449）による送信者制約付きトークン | なし | なし（`/token`・`/userinfo`の挙動とDiscoveryの項目） |
 
 作成画面の「拡張機能」セクション（既定で折りたたみ）で選びます。`google-login` はGoogleのOAuthクライアントIDの入力が必要で、**作成後にGoogle Cloud consoleでOPのURLを登録する**手順が作成完了画面に出ます。`google-auth-library` はWorkersでロードできないため、このリポジトリがWebCrypto製の検証器に置き換えています。理由・永続化・配線手順は[docs/extension-features.md](docs/extension-features.md)を参照してください。一覧は`extension-features.json`が単一の情報源です。
 

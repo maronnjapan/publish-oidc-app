@@ -1,6 +1,6 @@
 {
   "package": "@maronn-openid-connect/cli",
-  "note": "CLIの \"Extension features (disabled by default):\" が持つ機能のカタログ。連携先ごとに別packageを持つ統合（現在はgoogle-loginのみ）で、既定では無効です。ポータルUI・生成スクリプト・追従チェックが共通で参照する単一の情報源です。optional-features.json と同じ形ですが、1) 各機能が package に自分のnpm packageを持つ、2) options に type:\"text\"（pattern必須の入力欄）を持てる、3) after_create に作成完了画面へ出す連携先での設定手順を書ける、点が異なります。status が supported の機能だけがポータルUIに表示されます。scripts/check-package-updates.mjs が --help の該当行に新しいIDを見つけると status: detected として追記します（配線手順は docs/extension-features.md）。",
+  "note": "CLIの \"Extension features (disabled by default):\" が持つ機能のカタログ。既定では無効の安定機能です。多くは連携先ごとに別packageを持つ統合（google-login）ですが、CLIだけで生成されるもの（dpop）もあり、その場合 package は null です。ポータルUI・生成スクリプト・追従チェックが共通で参照する単一の情報源です。optional-features.json と同じ形ですが、1) 各機能が package に自分のnpm packageを持つ（無ければnull）、2) options に type:\"text\"（pattern必須の入力欄）を持てる、3) after_create に作成完了画面へ出す連携先での設定手順を書ける、点が異なります。status が supported の機能だけがポータルUIに表示されます。scripts/check-package-updates.mjs が --help の該当行に新しいIDを見つけると status: detected として追記します（配線手順は docs/extension-features.md）。",
   "features": [
     {
       "id": "google-login",
@@ -43,6 +43,26 @@
         }
       ],
       "after_create": "Google Cloud consoleの該当クライアントで、「承認済みのリダイレクトURI」に {op_url}/login/google を、「承認済みのJavaScript生成元」に {op_url} を登録してください。登録するまでGoogleのボタンは動作しません。"
+    },
+    {
+      "id": "dpop",
+      "status": "supported",
+      "package": null,
+      "label": "DPoP（送信者制約付きトークン）",
+      "spec": "RFC 9449",
+      "summary": "/token にDPoP proofを付けたクライアントへ、その鍵に束縛したアクセストークン（token_type=DPoP）を発行します。盗まれたトークンは鍵が無いと使えません。proofの無い要求は従来どおりBearerです。",
+      "links": [
+        {
+          "label": "RFC 9449",
+          "url": "https://datatracker.ietf.org/doc/html/rfc9449"
+        },
+        {
+          "label": "このリポジトリでの実装メモ",
+          "doc": "docs/extension-features.md"
+        }
+      ],
+      "endpoints": [],
+      "options": []
     }
   ]
 }

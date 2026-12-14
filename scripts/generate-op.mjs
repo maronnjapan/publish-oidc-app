@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { OP_ID_PATTERN, ROOT, readExperimentalCatalog, readExtensionCatalog, readOptionalCatalog, supportedFeatures } from "./lib.mjs";
 
 const execFile = promisify(execFileCallback);
-const FEATURES = ["pkce", "refresh-token", "client-credentials", "introspection", "revocation", "request-object", "form-post-response-mode", "implicit-flow", "hybrid-flow"];
+const FEATURES = ["pkce", "refresh-token", "client-credentials", "introspection", "revocation", "request-object", "form-post-response-mode", "implicit-flow", "hybrid-flow", "oauth-authorization-server-metadata"];
 
 /**
  * The scopes @maronn-openid-connect/core handles itself; anything else in config.scopes is
@@ -96,7 +96,7 @@ export const EXPERIMENTAL_WIRING = {
       sources["features/par/feature.ts"] = replaceOnce(
         sources["features/par/feature.ts"],
         "  context: { parStore },",
-        "  context: ({ c }) => ({ parStore: c.get('parStore') ?? parStore }),",
+        "  context: ({ options }) => ({ parStore: (options as { parStore?: typeof parStore }).parStore ?? parStore }),",
         "generated features/par/feature.ts",
       );
       // /authorize enforces the publisher's scope selection too, but a client that pushes
@@ -111,7 +111,7 @@ export const EXPERIMENTAL_WIRING = {
       sources["features/par/endpoints/par/steps/validate-request.ts"] = replaceOnce(
         sources["features/par/endpoints/par/steps/validate-request.ts"],
         "  await validatePushedAuthorizationParams(pushedParams, clientResolver, {",
-        "  // Enforce the scopes selected in the publisher UI.\n  const allowedScopes = (c.get('allowedScopes') as string[] | undefined) ?? ['openid'];\n  const unsupportedScopes = (pushedParams['scope'] ?? '').split(' ').filter((scope) => scope.length > 0 && !allowedScopes.includes(scope));\n  if (unsupportedScopes.length > 0) {\n    throw new ParError('invalid_scope', 'Unsupported scope: ' + unsupportedScopes.join(' '));\n  }\n\n  await validatePushedAuthorizationParams(pushedParams, clientResolver, {",
+        "  // Enforce the scopes selected in the publisher UI.\n  const allowedScopes = (deps.config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'];\n  const unsupportedScopes = (pushedParams['scope'] ?? '').split(' ').filter((scope) => scope.length > 0 && !allowedScopes.includes(scope));\n  if (unsupportedScopes.length > 0) {\n    throw new ParError('invalid_scope', 'Unsupported scope: ' + unsupportedScopes.join(' '));\n  }\n\n  await validatePushedAuthorizationParams(pushedParams, clientResolver, {",
         "generated par validate-request.ts",
       );
       if (options.required) {
@@ -144,7 +144,7 @@ export const EXPERIMENTAL_WIRING = {
       sources["features/device-authorization-grant/feature.ts"] = replaceOnce(
         sources["features/device-authorization-grant/feature.ts"],
         "  context: { deviceAuthorizationStore },",
-        "  context: ({ c }) => ({ deviceAuthorizationStore: c.get('deviceAuthorizationStore') ?? deviceAuthorizationStore }),",
+        "  context: ({ options }) => ({ deviceAuthorizationStore: (options as { deviceAuthorizationStore?: typeof deviceAuthorizationStore }).deviceAuthorizationStore ?? deviceAuthorizationStore }),",
         "generated features/device-authorization-grant/feature.ts",
       );
       // /device_authorization never goes through /authorize, so it has to enforce the
@@ -156,7 +156,7 @@ export const EXPERIMENTAL_WIRING = {
       sources[deviceValidate] = replaceOnce(
         sources[deviceValidate],
         "  const unsupportedScopes = findUnsupportedScopes(scope);\n",
-        "  // Enforce the scopes selected in the publisher UI.\n  const allowedScopes = (c.get('allowedScopes') as string[] | undefined) ?? ['openid'];\n  const disallowedScopes = scope.filter((value) => !allowedScopes.includes(value));\n  if (disallowedScopes.length > 0) {\n    throw new DeviceAuthorizationError('invalid_scope', 'Unsupported scope: ' + disallowedScopes.join(' '));\n  }\n\n  const unsupportedScopes = findUnsupportedScopes(scope);\n",
+        "  // Enforce the scopes selected in the publisher UI.\n  const allowedScopes = (deps.config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'];\n  const disallowedScopes = scope.filter((value) => !allowedScopes.includes(value));\n  if (disallowedScopes.length > 0) {\n    throw new DeviceAuthorizationError('invalid_scope', 'Unsupported scope: ' + disallowedScopes.join(' '));\n  }\n\n  const unsupportedScopes = findUnsupportedScopes(scope);\n",
         "generated device-authorization validate-request.ts",
       );
     },
@@ -178,7 +178,7 @@ export const EXPERIMENTAL_WIRING = {
       sources["features/ciba/feature.ts"] = replaceOnce(
         sources["features/ciba/feature.ts"],
         "    cibaAuthenticationRequestStore,\n    cibaLoginTransactionStore,",
-        "    cibaAuthenticationRequestStore: c.get('cibaAuthenticationRequestStore') ?? cibaAuthenticationRequestStore,\n    cibaLoginTransactionStore: c.get('cibaLoginTransactionStore') ?? cibaLoginTransactionStore,",
+        "    cibaAuthenticationRequestStore: (options as { cibaAuthenticationRequestStore?: typeof cibaAuthenticationRequestStore }).cibaAuthenticationRequestStore ?? cibaAuthenticationRequestStore,\n    cibaLoginTransactionStore: (options as { cibaLoginTransactionStore?: typeof cibaLoginTransactionStore }).cibaLoginTransactionStore ?? cibaLoginTransactionStore,",
         "generated features/ciba/feature.ts",
       );
       // /backchannel_authentication never goes through /authorize, so it has to enforce
@@ -196,7 +196,7 @@ export const EXPERIMENTAL_WIRING = {
       sources[cibaPipeline] = replaceOnce(
         sources[cibaPipeline],
         "    validateCibaClientScope(params, client);",
-        "    validateCibaClientScope(params, client);\n\n    // Enforce the scopes selected in the publisher UI.\n    const allowedScopes = (c.get('allowedScopes') as string[] | undefined) ?? ['openid'];\n    const unsupportedScopes = (params['scope'] ?? '').split(' ').filter((scope) => scope.length > 0 && !allowedScopes.includes(scope));\n    if (unsupportedScopes.length > 0) {\n      throw new BackchannelAuthenticationError('invalid_scope', 'Unsupported scope: ' + unsupportedScopes.join(' '));\n    }",
+        "    validateCibaClientScope(params, client);\n\n    // Enforce the scopes selected in the publisher UI.\n    const allowedScopes = (deps.config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'];\n    const unsupportedScopes = (params['scope'] ?? '').split(' ').filter((scope) => scope.length > 0 && !allowedScopes.includes(scope));\n    if (unsupportedScopes.length > 0) {\n      throw new BackchannelAuthenticationError('invalid_scope', 'Unsupported scope: ' + unsupportedScopes.join(' '));\n    }",
         "generated backchannel-authentication pipeline.ts",
       );
     },
@@ -235,13 +235,32 @@ export const EXPERIMENTAL_WIRING = {
         // resolved through a second wrapper, which reads the module-level store as well.
         [store, "export function withDynamicallyRegisteredClientKeys(base: ClientKeyResolver): ClientKeyResolver {", "export function withDynamicallyRegisteredClientKeys(base: ClientKeyResolver, store: DynamicallyRegisteredClientStore = dynamicClientStore): ClientKeyResolver {"],
         [store, "      const registration = await dynamicClientStore.get(clientId);\n      return { keys:", "      const registration = await store.get(clientId);\n      return { keys:"],
-        [feature, "  context: ({ c, options }) => ({\n    dynamicClientStore,", "  context: ({ c, options }) => ({\n    dynamicClientStore: c.get('dynamicClientStore') ?? dynamicClientStore,"],
-        [feature, "withDynamicallyRegisteredClients(c.get('clientResolver'))", "withDynamicallyRegisteredClients(c.get('clientResolver'), c.get('dynamicClientStore') ?? dynamicClientStore)"],
-        [feature, "withDynamicallyRegisteredClients(c.get('tokenClientResolver'))", "withDynamicallyRegisteredClients(c.get('tokenClientResolver'), c.get('dynamicClientStore') ?? dynamicClientStore)"],
-        [feature, "withDynamicallyRegisteredClientKeys(c.get('clientKeyResolver'))", "withDynamicallyRegisteredClientKeys(c.get('clientKeyResolver'), c.get('dynamicClientStore') ?? dynamicClientStore)"],
+        [feature, "  context: ({ deps, options }) => ({\n    dynamicClientStore,", "  context: ({ deps, options }) => ({\n    dynamicClientStore: (options as { dynamicClientStore?: typeof dynamicClientStore }).dynamicClientStore ?? dynamicClientStore,"],
+        [feature, "withDynamicallyRegisteredClients(deps.clientResolver)", "withDynamicallyRegisteredClients(deps.clientResolver, (options as { dynamicClientStore?: typeof dynamicClientStore }).dynamicClientStore ?? dynamicClientStore)"],
+        [feature, "withDynamicallyRegisteredClients(deps.tokenClientResolver)", "withDynamicallyRegisteredClients(deps.tokenClientResolver, (options as { dynamicClientStore?: typeof dynamicClientStore }).dynamicClientStore ?? dynamicClientStore)"],
+        [feature, "withDynamicallyRegisteredClientKeys(deps.clientKeyResolver)", "withDynamicallyRegisteredClientKeys(deps.clientKeyResolver, (options as { dynamicClientStore?: typeof dynamicClientStore }).dynamicClientStore ?? dynamicClientStore)"],
       ]) {
         sources[file] = replaceOnce(sources[file], marker, replacement, `generated ${file}`);
       }
+    },
+  },
+  // Workload Authorization Grant (draft-carleton-workload-authz-grant-02) is generated whole by
+  // the CLI (features/wag-draft-02/ and two dispatch blocks of the token endpoint). Its list of
+  // trusted Workload Identity Providers stays empty (fail safe, like id-jag's
+  // trustedIdentityProviders): every assertion is rejected with invalid_grant until the generated
+  // OP's wagDraft02Config is hand-edited. The draft forbids registering a client per Agent (§5),
+  // so clientGrantTypes() registers nothing for it. This grant never goes through /authorize, so
+  // the publisher's scope selection is enforced here too, after the registration's policy has
+  // narrowed the scope — same rationale as client-credentials, device and CIBA.
+  "wag-draft-02": {
+    apply(sources) {
+      const redemption = "features/wag-draft-02/redemption.ts";
+      sources[redemption] = replaceOnce(
+        sources[redemption],
+        "      resolveWagDraft02Scope({ requested: wagRequest.scope, asserted: claims.scope, permitted: permissions.scopes }) ?? [];\n",
+        "      resolveWagDraft02Scope({ requested: wagRequest.scope, asserted: claims.scope, permitted: permissions.scopes }) ?? [];\n\n    // Enforce the scopes selected in the publisher UI.\n    const allowedScopes = (config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'];\n    const disallowedScopes = scope.filter((value) => !allowedScopes.includes(value));\n    if (disallowedScopes.length > 0) {\n      throw new WagDraft02Error('invalid_scope', 'administrator', 'Unsupported scope: ' + disallowedScopes.join(' '));\n    }\n",
+        "generated wag-draft-02 redemption.ts",
+      );
     },
   },
 };
@@ -285,12 +304,21 @@ export const EXTENSION_WIRING = {
       );
       patched = replaceOnce(
         patched,
-        "    config: { issuer: env.OP_ISSUER },",
-        `    config: { issuer: env.OP_ISSUER, googleLogin: ${JSON.stringify(googleLogin)} },\n    googleIdTokenVerifier: createWorkersGoogleIdTokenVerifier(),`,
+        "    config: { issuer: env.OP_ISSUER, allowedScopes: scopes } as { issuer: string },",
+        `    config: { issuer: env.OP_ISSUER, allowedScopes: scopes, googleLogin: ${JSON.stringify(googleLogin)} } as { issuer: string },\n    googleIdTokenVerifier: createWorkersGoogleIdTokenVerifier(),`,
         "Cloudflare entrypoint template",
       );
       return patched;
     },
+  },
+  // OAuth 2.0 DPoP (RFC 9449), generated whole by the CLI into features/dpop/ with no package
+  // beside core (the catalog's `package` is null). Nothing here needs persisting on its own: the
+  // proof `jti` replay check reuses clientAssertionJtiStore, which already lives in the shared
+  // D1 like every other store, so a replayed proof is refused across isolates too. The nonce
+  // policies (dpopNonceRequiredAt*) stay off, the CLI default, so no nonce secret is needed;
+  // turning them on would need the same dpopNonceSecret in every isolate.
+  dpop: {
+    apply() {},
   },
 };
 
@@ -320,7 +348,7 @@ function patchGeneratedSource(sources) {
   sources["endpoints/authorize/steps/validate-request.ts"] = replaceOnce(
     sources["endpoints/authorize/steps/validate-request.ts"],
     "  validateClientScope(scope, client.scope, redirectUri, state);\n",
-    "  validateClientScope(scope, client.scope, redirectUri, state);\n\n  // Enforce the scopes selected in the publisher UI.\n  const allowedScopes = (c.get('allowedScopes') as string[] | undefined) ?? ['openid'];\n  const disallowedScopes = scope.filter((value) => !allowedScopes.includes(value));\n  if (disallowedScopes.length > 0) {\n    throw new AuthorizationError(AuthorizationErrorCode.InvalidScope, 'Unsupported scope: ' + disallowedScopes.join(' '), redirectUri, state);\n  }\n",
+    "  validateClientScope(scope, client.scope, redirectUri, state);\n\n  // Enforce the scopes selected in the publisher UI.\n  const allowedScopes = (deps.config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'];\n  const disallowedScopes = scope.filter((value) => !allowedScopes.includes(value));\n  if (disallowedScopes.length > 0) {\n    throw new AuthorizationError(AuthorizationErrorCode.InvalidScope, 'Unsupported scope: ' + disallowedScopes.join(' '), redirectUri, state);\n  }\n",
     "generated authorize validate-request.ts",
   );
 
@@ -330,8 +358,8 @@ function patchGeneratedSource(sources) {
   // finished metadata gets the selection back.
   sources["endpoints/discovery/steps/build-metadata.ts"] = replaceOnce(
     sources["endpoints/discovery/steps/build-metadata.ts"],
-    "  return discoveryOf(\n    features,\n    { ...metadata, code_challenge_methods_supported: ['S256'] },\n    issuer,\n    config,\n  );",
-    "  const advertised = discoveryOf(\n    features,\n    { ...metadata, code_challenge_methods_supported: ['S256'] },\n    issuer,\n    config,\n  );\n  return { ...advertised, scopes_supported: (c.get('allowedScopes') as string[] | undefined) ?? ['openid'] };",
+    "  const merged = discoveryOf(\n    features,\n    { ...metadata, code_challenge_methods_supported: ['S256'] },\n    issuer,\n    config,\n  );\n",
+    "  const merged = {\n    ...discoveryOf(\n      features,\n      { ...metadata, code_challenge_methods_supported: ['S256'] },\n      issuer,\n      config,\n    ),\n    // The publisher's scope selection, not the CLI's static list.\n    scopes_supported: (config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'],\n  };\n",
     "generated discovery build-metadata.ts",
   );
   // client_credentials (a standard feature since cli 0.17) never goes through /authorize, so
@@ -343,7 +371,7 @@ function patchGeneratedSource(sources) {
     sources[clientCredentials] = replaceOnce(
       sources[clientCredentials],
       "  const unsupportedScopes = findUnsupportedScopes(scope);\n",
-      "  // Enforce the scopes selected in the publisher UI.\n  const allowedScopes = (c.get('allowedScopes') as string[] | undefined) ?? ['openid'];\n  const disallowedScopes = scope.filter((value) => !allowedScopes.includes(value));\n  if (disallowedScopes.length > 0) {\n    throw new TokenError(TokenErrorCode.InvalidScope, 'Unsupported scope: ' + disallowedScopes.join(' '));\n  }\n\n  const unsupportedScopes = findUnsupportedScopes(scope);\n",
+      "  // Enforce the scopes selected in the publisher UI.\n  const allowedScopes = (deps.config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'];\n  const disallowedScopes = scope.filter((value) => !allowedScopes.includes(value));\n  if (disallowedScopes.length > 0) {\n    throw new TokenError(TokenErrorCode.InvalidScope, 'Unsupported scope: ' + disallowedScopes.join(' '));\n  }\n\n  const unsupportedScopes = findUnsupportedScopes(scope);\n",
       "generated client-credentials dispatch-client-credentials.ts",
     );
   }
@@ -442,6 +470,7 @@ export async function generateOp(opId, configPath) {
     ...(experimentalIds.includes("par") ? ["features/par/feature.ts", "features/par/config.ts", "features/par/endpoints/par/steps/validate-request.ts"] : []),
     ...(experimentalIds.includes("device-authorization-grant") ? ["features/device-authorization-grant/feature.ts", "features/device-authorization-grant/endpoints/device-authorization/steps/validate-request.ts"] : []),
     ...(experimentalIds.includes("ciba") ? ["features/ciba/feature.ts", "features/ciba/endpoints/backchannel-authentication/pipeline.ts"] : []),
+    ...(experimentalIds.includes("wag-draft-02") ? ["features/wag-draft-02/redemption.ts"] : []),
     ...(experimentalIds.includes("dynamic-client-registration") ? ["features/dynamic-client-registration/feature.ts", "features/dynamic-client-registration/store.ts"] : []),
   ];
   const sources = Object.fromEntries(await Promise.all(

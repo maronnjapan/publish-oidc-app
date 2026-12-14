@@ -20,7 +20,7 @@ await writeFile(configPath, JSON.stringify({
   client_type: "public",
   client_id: "client_store12345678",
   scopes: ["openid"],
-  features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false },
+  features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false, "oauth-authorization-server-metadata": true },
   experimental: { par: {} },
 }));
 const generated = await generateOp(opId, configPath);

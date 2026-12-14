@@ -76,3 +76,17 @@ export async function portalHtml() {
   }
   return renderedDocument;
 }
+
+/**
+ * Imports a bundled OP Worker. Since cli 0.18 the generated provider keeps its settings
+ * (parConfig, cibaConfig, ...) in a registry on globalThis (shared.ts) so that a module
+ * loaded twice still sees one value. In production each OP is its own Worker isolate; a
+ * test process imports several OPs, so the registry is cleared first or the first OP's
+ * settings (PAR `required`, say) would leak into every OP imported after it. Each bundle
+ * reads the registry when its modules are evaluated, so clearing it between imports keeps
+ * the bundles already loaded on their own values.
+ */
+export async function importOpWorker(file) {
+  delete globalThis.__oidcShared;
+  return import(`${pathToFileURL(file).href}?${Date.now()}`);
+}

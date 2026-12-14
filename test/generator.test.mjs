@@ -7,11 +7,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { pathToFileURL } from "node:url";
 
 const execFile = promisify(execFileCallback);
 import { generateOp } from "../scripts/generate-op.mjs";
 import { bundle } from "../scripts/lib.mjs";
+import { importOpWorker } from "./support/build.mjs";
 
 const opId = "maronn-op-test123456";
 const generated = await generateOp(opId, path.resolve("test/fixtures/op-config.json"));
@@ -19,8 +19,8 @@ const generated = await generateOp(opId, path.resolve("test/fixtures/op-config.j
 test("OP generation runs the pinned @maronn-openid-connect CLI with Hono and records provenance", async () => {
   const metadata = JSON.parse(await readFile(path.join(generated.appDirectory, "op.json"), "utf8"));
   assert.equal(metadata.framework, "hono");
-  assert.equal(metadata.generator, "@maronn-openid-connect/cli@0.17.0");
-  assert.equal(metadata.core, "@maronn-openid-connect/core@0.12.0");
+  assert.equal(metadata.generator, "@maronn-openid-connect/cli@0.20.0");
+  assert.equal(metadata.core, "@maronn-openid-connect/core@0.13.0");
   assert.deepEqual(metadata.scopes, ["openid", "profile", "email"]);
 });
 
@@ -68,7 +68,7 @@ test("generated Worker serves discovery with selected features and scopes", asyn
   const temporary = await mkdtemp(path.join(os.tmpdir(), "generated-oidc-worker-"));
   const modulePath = path.join(temporary, "worker.mjs");
   await writeFile(modulePath, code);
-  const worker = await import(`${pathToFileURL(modulePath).href}?${Date.now()}`);
+  const worker = await importOpWorker(modulePath);
   const keyPair = await webcrypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
   const privateJwk = await webcrypto.subtle.exportKey("jwk", keyPair.privateKey);
   const issuer = "https://maronn-op-test123456.example.workers.dev";

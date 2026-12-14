@@ -4,9 +4,9 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
 import { EXPERIMENTAL_WIRING, generateOp, parseExperimentalSelection } from "../scripts/generate-op.mjs";
 import { bundle, readExperimentalCatalog, supportedFeatures } from "../scripts/lib.mjs";
+import { importOpWorker } from "./support/build.mjs";
 import { transactionFields, withCookieJar } from "./support/cookie-jar.mjs";
 import { MemoryD1, base64Url, signingEnvironment } from "./support/d1-mock.mjs";
 
@@ -17,19 +17,22 @@ const config = {
   client_id: "client_exp123456789",
   client_secret: "experimental-secret-long-enough-for-testing",
   scopes: ["openid", "profile", "email"],
-  features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false },
+  features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false, "oauth-authorization-server-metadata": true },
 };
 
 const temporary = await mkdtemp(path.join(os.tmpdir(), "oidc-experimental-test-"));
 
 /** The experimental selection is baked into the generated code, so each mode is its own OP. */
-async function buildWorker(opId, experimental) {
+async function buildWorker(opId, experimental, prepare) {
   const configPath = path.join(temporary, `${opId}.json`);
   await writeFile(configPath, JSON.stringify({ ...config, op_id: opId, experimental }));
   const generated = await generateOp(opId, configPath);
+  // A hand edit of the generated OP (what a publisher does to a fail-safe default), applied
+  // before bundling so a test can reach the code behind that default.
+  await prepare?.(generated);
   const workerPath = path.join(temporary, `${opId}.mjs`);
   await writeFile(workerPath, await bundle(generated.entryPoint, { absWorkingDir: generated.appDirectory }));
-  const worker = await import(`${pathToFileURL(workerPath).href}?${Date.now()}`);
+  const worker = await importOpWorker(workerPath);
   const issuer = `https://${opId}.example.workers.dev`;
   const context = { waitUntil() {}, passThroughOnException() {} };
   return {
@@ -54,6 +57,21 @@ const ciba = await buildWorker("maronn-op-ciba12345678", { ciba: {} });
 const jwtIntrospection = await buildWorker("maronn-op-jwtintro123", { "jwt-introspection-response": {} });
 const logout = await buildWorker("maronn-op-logout1234567", { "rp-initiated-logout": {} });
 const registration = await buildWorker("maronn-op-dcr12345678901", { "dynamic-client-registration": {} });
+const wag = await buildWorker("maronn-op-wag1234567890", { "wag-draft-02": {} });
+
+/** The Workload Identity Provider the trusted WAG OP below registers by hand. */
+const WAG_IDP = "https://workload-idp.example";
+const wagIdpKeys = await webcrypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+const wagIdpJwk = { ...(await webcrypto.subtle.exportKey("jwk", wagIdpKeys.publicKey)), alg: "RS256", use: "sig", kid: "wag-idp" };
+const wagTrusted = await buildWorker("maronn-op-wagtrust12345", { "wag-draft-02": {} }, async (generated) => {
+  const file = path.join(generated.appDirectory, "src/oidc-provider/features/wag-draft-02/config.ts");
+  const source = await readFile(file, "utf8");
+  const marker = "registrations: [] as WagDraft02RegistrationConfig[],";
+  assert.ok(source.includes(marker), "the generated wagDraft02Config moved; update this test");
+  // The policy grants `phone`, which the OP knows but the publisher did not select.
+  const registration = `{ id: "idp", issuer: ${JSON.stringify(WAG_IDP)}, jwks: { keys: [${JSON.stringify(wagIdpJwk)}] }, permissions: () => ({ scopes: ["profile", "phone"], resources: ["https://api.example"] }) }`;
+  await writeFile(file, source.replace(marker, `registrations: [${registration}] as WagDraft02RegistrationConfig[],`));
+});
 
 /** Decodes a JWT's payload without verifying the signature (RS256 signing is CLI/package-owned and covered by its own conformance suite; this repository's wiring is what these tests exercise). */
 function decodeJwtPayload(jwt) {
@@ -98,7 +116,7 @@ async function completeLogin(fetchWorker, issuer, location) {
 test("the catalog only advertises features the CLI and the generator both know", async () => {
   const catalog = await readExperimentalCatalog();
   const supported = supportedFeatures(catalog);
-  assert.deepEqual(supported.map((feature) => feature.id).sort(), ["ciba", "device-authorization-grant", "dynamic-client-registration", "id-jag", "jarm", "jwt-introspection-response", "par", "rp-initiated-logout", "token-exchange"]);
+  assert.deepEqual(supported.map((feature) => feature.id).sort(), ["ciba", "device-authorization-grant", "dynamic-client-registration", "id-jag", "jarm", "jwt-introspection-response", "par", "rp-initiated-logout", "token-exchange", "wag-draft-02"]);
   const cliHelp = await readFile("node_modules/@maronn-openid-connect/cli/dist/registry.js", "utf8");
   for (const feature of supported) {
     assert.match(feature.subpath, /^@maronn-openid-connect\/experimental\//);
@@ -720,4 +738,53 @@ test("dynamic-client-registration: the endpoint does not exist unless the featur
   const { fetch: plainFetch } = await device.client();
   const response = await plainFetch.raw(registrationRequest(device.issuer, { redirect_uris: ["https://rp.example.com/callback"] }));
   assert.equal(response.status, 404);
+});
+
+/** A WAG assertion (draft-02 §5.1) for the trusted OP above, signed by WAG_IDP's key. */
+async function wagAssertion(audience, claims = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64Url(JSON.stringify({ alg: "RS256", typ: "oauth-wag+jwt", kid: "wag-idp" }));
+  const payload = base64Url(JSON.stringify({ iss: WAG_IDP, sub: "agent-1", aud: audience, exp: now + 300, iat: now, jti: webcrypto.randomUUID(), scope: "profile phone", ...claims }));
+  const signature = await webcrypto.subtle.sign("RSASSA-PKCS1-v1_5", wagIdpKeys.privateKey, new TextEncoder().encode(`${header}.${payload}`));
+  return `${header}.${payload}.${base64Url(new Uint8Array(signature))}`;
+}
+
+function redeemWag(fetchWorker, issuer, fields) {
+  return fetchWorker(new Request(`${issuer}/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", resource: "https://api.example", ...fields }),
+  }));
+}
+
+test("wag-draft-02: discovery advertises the WAG grant profile and the jwt-bearer grant only when enabled", async () => {
+  const metadata = await (await (await wag.client()).fetch(new Request(`${wag.issuer}/.well-known/openid-configuration`))).json();
+  assert.ok(metadata.grant_types_supported.includes("urn:ietf:params:oauth:grant-type:jwt-bearer"));
+  assert.deepEqual(metadata.authorization_grant_profiles_supported, ["urn:ietf:params:oauth:grant-profile:wag"]);
+
+  const { fetch: plainFetch } = await device.client();
+  const plainMetadata = await (await plainFetch(new Request(`${device.issuer}/.well-known/openid-configuration`))).json();
+  assert.equal("authorization_grant_profiles_supported" in plainMetadata, false);
+});
+
+test("wag-draft-02: fails safe with no registered Workload Identity Provider", async () => {
+  const { fetch: fetchWorker } = await wag.client();
+  // No client credentials: the draft forbids registering a client per Agent (§5).
+  const response = await redeemWag(fetchWorker, wag.issuer, { assertion: await wagAssertion(wag.issuer), scope: "profile" });
+  assert.equal(response.status, 400, await response.clone().text());
+  assert.equal((await response.json()).error, "invalid_grant");
+});
+
+test("wag-draft-02: a registered provider's Agent gets a token, within the publisher's scopes even where the policy grants more", async () => {
+  const { fetch: fetchWorker } = await wagTrusted.client();
+  const issued = await redeemWag(fetchWorker, wagTrusted.issuer, { assertion: await wagAssertion(wagTrusted.issuer), scope: "profile" });
+  assert.equal(issued.status, 200, await issued.clone().text());
+  const body = await issued.json();
+  assert.ok(body.access_token);
+  assert.equal(body.scope, "profile");
+
+  // `phone` is permitted by the registration's policy and asserted, but not selected in the portal.
+  const widened = await redeemWag(fetchWorker, wagTrusted.issuer, { assertion: await wagAssertion(wagTrusted.issuer), scope: "profile phone" });
+  assert.equal(widened.status, 400, await widened.clone().text());
+  assert.equal((await widened.json()).error, "invalid_scope");
 });

@@ -30,7 +30,7 @@ CLIは `--scope` を受け取ると `scopes.ts` を新たに生成し、CLI自�
 
 このパッチはCLIのバージョンで形が変わり得るため、マーカーが見つからなければ例外で落ちます（`scripts/generate-op.mjs` の `patchGeneratedSource()`）。
 
-`endpoints/authorize/steps/validate-request.ts` に当てている既存の「作成画面で選んだスコープ以外を拒否する」パッチ（[docs/experimental.md](experimental.md#生成コードへのパッチ) と同じ仕組み）はそのままです。CLI自身の `findUnsupportedScopes()`（standard∪custom全体が対象、`--scope` を使ったときだけ生成される）がその手前で先に走り、二重の防御になります。PAR・Device Authorization Grantのスコープ強制パッチも `c.get('allowedScopes')` を見ているだけなので、カスタムスコープが混ざっていても変更なしでそのまま機能します。
+`endpoints/authorize/steps/validate-request.ts` に当てている既存の「作成画面で選んだスコープ以外を拒否する」パッチ（[docs/experimental.md](experimental.md#生成コードへのパッチ) と同じ仕組み）はそのままです。CLI自身の `findUnsupportedScopes()`（standard∪custom全体が対象、`--scope` を使ったときだけ生成される）がその手前で先に走り、二重の防御になります。PAR・Device Authorization Grantなどのスコープ強制パッチも `deps.config.allowedScopes`（作成画面で選んだスコープ）を見ているだけなので、カスタムスコープが混ざっていても変更なしでそのまま機能します。
 
 ## 手で編集が必要な部分
 

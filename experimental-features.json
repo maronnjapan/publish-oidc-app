@@ -242,6 +242,32 @@
         "registration_endpoint"
       ],
       "options": []
+    },
+    {
+      "id": "wag-draft-02",
+      "status": "supported",
+      "subpath": "@maronn-openid-connect/experimental/wag-draft-02",
+      "label": "WAG（Workload Authorization Grant, draft-02）",
+      "spec": "draft-carleton-workload-authz-grant-02",
+      "summary": "信頼するWorkload Identity Providerが署名したアサーションを /token のjwt-bearerグラントで受け取り、Agentのアクセストークンを発行します。信頼先は空で、編集するまで全て拒否します。",
+      "links": [
+        {
+          "label": "draft-carleton-workload-authz-grant-02",
+          "url": "https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant-02"
+        },
+        {
+          "label": "このリポジトリでの実装メモ",
+          "doc": "docs/experimental.md"
+        }
+      ],
+      "endpoints": [
+        "POST /token (grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer)"
+      ],
+      "discovery": [
+        "grant_types_supported",
+        "authorization_grant_profiles_supported"
+      ],
+      "options": []
     }
   ]
 }

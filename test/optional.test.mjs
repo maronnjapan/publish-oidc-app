@@ -5,11 +5,11 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { unknownHelpHeadings } from "../scripts/check-package-updates.mjs";
 import { OPTIONAL_WIRING, generateOp, parseOptionalSelection } from "../scripts/generate-op.mjs";
 import { bundle, readOptionalCatalog, supportedFeatures } from "../scripts/lib.mjs";
+import { importOpWorker } from "./support/build.mjs";
 import { MemoryD1, base64Url, signingEnvironment } from "./support/d1-mock.mjs";
 
 const execFile = promisify(execFileCallback);
@@ -21,7 +21,7 @@ const config = {
   client_id: "client_opt123456789",
   client_secret: "optional-secret-long-enough-for-testing",
   scopes: ["openid", "profile", "email"],
-  features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false },
+  features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false, "oauth-authorization-server-metadata": true },
 };
 
 const temporary = await mkdtemp(path.join(os.tmpdir(), "oidc-optional-test-"));
@@ -33,7 +33,7 @@ async function buildWorker(opId, optional) {
   const generated = await generateOp(opId, configPath);
   const workerPath = path.join(temporary, `${opId}.mjs`);
   await writeFile(workerPath, await bundle(generated.entryPoint, { absWorkingDir: generated.appDirectory }));
-  const worker = await import(`${pathToFileURL(workerPath).href}?${Date.now()}`);
+  const worker = await importOpWorker(workerPath);
   const issuer = `https://${opId}.example.workers.dev`;
   const context = { waitUntil() {}, passThroughOnException() {} };
   return {
