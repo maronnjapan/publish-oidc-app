@@ -11,10 +11,7 @@
           "default": true,
           "summary": "シークレットを秘密にできないSPAやモバイルアプリ向けで、Client Secretは発行せずPKCEで認可コードを守ります。",
           "links": [
-            {
-              "label": "RFC 6749 §2.1",
-              "url": "https://datatracker.ietf.org/doc/html/rfc6749#section-2.1"
-            }
+            { "label": "RFC 6749 §2.1", "url": "https://datatracker.ietf.org/doc/html/rfc6749#section-2.1" }
           ]
         },
         {
@@ -22,10 +19,7 @@
           "label": "confidential",
           "summary": "サーバー側でシークレットを保持できるアプリ向けで、Client Secretを発行し client_secret_post でトークンを取得します。",
           "links": [
-            {
-              "label": "RFC 6749 §2.1",
-              "url": "https://datatracker.ietf.org/doc/html/rfc6749#section-2.1"
-            }
+            { "label": "RFC 6749 §2.1", "url": "https://datatracker.ietf.org/doc/html/rfc6749#section-2.1" }
           ]
         }
       ]
@@ -40,10 +34,7 @@
           "required": true,
           "summary": "OpenID Connectとして扱うための必須スコープで、これがある場合だけID Tokenが発行されます。",
           "links": [
-            {
-              "label": "OIDC Core 1.0 §3.1.2.1",
-              "url": "https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest"
-            }
+            { "label": "OIDC Core 1.0 §3.1.2.1", "url": "https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest" }
           ]
         },
         {
@@ -51,10 +42,7 @@
           "label": "profile",
           "summary": "name や preferred_username などの基本プロフィールclaimをUserInfoとID Tokenで受け取れるようにします。",
           "links": [
-            {
-              "label": "OIDC Core 1.0 §5.4",
-              "url": "https://openid.net/specs/openid-connect-core-1_0.html#ScopeClaims"
-            }
+            { "label": "OIDC Core 1.0 §5.4", "url": "https://openid.net/specs/openid-connect-core-1_0.html#ScopeClaims" }
           ]
         },
         {
@@ -62,10 +50,7 @@
           "label": "email",
           "summary": "email と email_verified のclaimを要求します（登録ユーザーに値が無ければ返りません）。",
           "links": [
-            {
-              "label": "OIDC Core 1.0 §5.4",
-              "url": "https://openid.net/specs/openid-connect-core-1_0.html#ScopeClaims"
-            }
+            { "label": "OIDC Core 1.0 §5.4", "url": "https://openid.net/specs/openid-connect-core-1_0.html#ScopeClaims" }
           ]
         },
         {
@@ -73,10 +58,7 @@
           "label": "address",
           "summary": "住所を表す構造化claim address を要求します。",
           "links": [
-            {
-              "label": "OIDC Core 1.0 §5.1.1",
-              "url": "https://openid.net/specs/openid-connect-core-1_0.html#AddressClaim"
-            }
+            { "label": "OIDC Core 1.0 §5.1.1", "url": "https://openid.net/specs/openid-connect-core-1_0.html#AddressClaim" }
           ]
         },
         {
@@ -84,10 +66,7 @@
           "label": "phone",
           "summary": "phone_number と phone_number_verified のclaimを要求します。",
           "links": [
-            {
-              "label": "OIDC Core 1.0 §5.4",
-              "url": "https://openid.net/specs/openid-connect-core-1_0.html#ScopeClaims"
-            }
+            { "label": "OIDC Core 1.0 §5.4", "url": "https://openid.net/specs/openid-connect-core-1_0.html#ScopeClaims" }
           ]
         },
         {
@@ -95,10 +74,7 @@
           "label": "offline_access",
           "summary": "ユーザーが居ない間もトークンを更新できるようRefresh Tokenを要求します（下のRefresh Token機能が必要です）。",
           "links": [
-            {
-              "label": "OIDC Core 1.0 §11",
-              "url": "https://openid.net/specs/openid-connect-core-1_0.html#OfflineAccess"
-            }
+            { "label": "OIDC Core 1.0 §11", "url": "https://openid.net/specs/openid-connect-core-1_0.html#OfflineAccess" }
           ]
         }
       ]
@@ -113,10 +89,7 @@
           "default": true,
           "summary": "code_verifier と code_challenge を使い、横取りされた認可コードを他者が使えないようにします。",
           "links": [
-            {
-              "label": "RFC 7636",
-              "url": "https://datatracker.ietf.org/doc/html/rfc7636"
-            }
+            { "label": "RFC 7636", "url": "https://datatracker.ietf.org/doc/html/rfc7636" }
           ]
         },
         {
@@ -125,14 +98,8 @@
           "default": true,
           "summary": "/token がRefresh Tokenも発行し、再ログインなしでアクセストークンを更新できるようにします。",
           "links": [
-            {
-              "label": "RFC 6749 §6",
-              "url": "https://datatracker.ietf.org/doc/html/rfc6749#section-6"
-            },
-            {
-              "label": "OIDC Core 1.0 §12",
-              "url": "https://openid.net/specs/openid-connect-core-1_0.html#RefreshTokens"
-            }
+            { "label": "RFC 6749 §6", "url": "https://datatracker.ietf.org/doc/html/rfc6749#section-6" },
+            { "label": "OIDC Core 1.0 §12", "url": "https://openid.net/specs/openid-connect-core-1_0.html#RefreshTokens" }
           ]
         },
         {
@@ -141,10 +108,7 @@
           "default": true,
           "summary": "ユーザーを介さず、クライアント自身の認証だけでアクセストークンを受け取る grant_type=client_credentials を有効にします。Confidentialクライアント専用で、ID Tokenは発行されません。",
           "links": [
-            {
-              "label": "RFC 6749 §4.4",
-              "url": "https://datatracker.ietf.org/doc/html/rfc6749#section-4.4"
-            }
+            { "label": "RFC 6749 §4.4", "url": "https://datatracker.ietf.org/doc/html/rfc6749#section-4.4" }
           ]
         },
         {
@@ -153,10 +117,7 @@
           "default": true,
           "summary": "トークンが有効かとその属性をリソースサーバーが問い合わせる POST /introspect を追加します。",
           "links": [
-            {
-              "label": "RFC 7662",
-              "url": "https://datatracker.ietf.org/doc/html/rfc7662"
-            }
+            { "label": "RFC 7662", "url": "https://datatracker.ietf.org/doc/html/rfc7662" }
           ]
         },
         {
@@ -165,10 +126,7 @@
           "default": true,
           "summary": "発行済みのアクセストークンやRefresh Tokenを失効させる POST /revoke を追加します。",
           "links": [
-            {
-              "label": "RFC 7009",
-              "url": "https://datatracker.ietf.org/doc/html/rfc7009"
-            }
+            { "label": "RFC 7009", "url": "https://datatracker.ietf.org/doc/html/rfc7009" }
           ]
         },
         {
@@ -177,14 +135,8 @@
           "default": true,
           "summary": "認可リクエストのパラメータをJWT（request / request_uri）でまとめて渡せるようにします。",
           "links": [
-            {
-              "label": "OIDC Core 1.0 §6",
-              "url": "https://openid.net/specs/openid-connect-core-1_0.html#JWTRequests"
-            },
-            {
-              "label": "RFC 9101",
-              "url": "https://datatracker.ietf.org/doc/html/rfc9101"
-            }
+            { "label": "OIDC Core 1.0 §6", "url": "https://openid.net/specs/openid-connect-core-1_0.html#JWTRequests" },
+            { "label": "RFC 9101", "url": "https://datatracker.ietf.org/doc/html/rfc9101" }
           ]
         },
         {
@@ -193,10 +145,7 @@
           "default": true,
           "summary": "認可レスポンスを response_mode=form_post（自動送信されるHTMLフォームのPOST）で返せるようにします。",
           "links": [
-            {
-              "label": "OAuth 2.0 Form Post Response Mode",
-              "url": "https://openid.net/specs/oauth-v2-form-post-response-mode-1_0.html"
-            }
+            { "label": "OAuth 2.0 Form Post Response Mode", "url": "https://openid.net/specs/oauth-v2-form-post-response-mode-1_0.html" }
           ]
         },
         {
@@ -205,25 +154,17 @@
           "default": true,
           "summary": "response_type=id_token / id_token token で認可エンドポイントから直接トークンを返すImplicit Flowを有効にします。OAuth 2.1では廃止された方式です。",
           "links": [
-            {
-              "label": "OIDC Core 1.0 §3.2",
-              "url": "https://openid.net/specs/openid-connect-core-1_0.html#ImplicitFlowAuth"
-            }
+            { "label": "OIDC Core 1.0 §3.2", "url": "https://openid.net/specs/openid-connect-core-1_0.html#ImplicitFlowAuth" }
           ]
         },
         {
           "id": "hybrid-flow",
           "label": "Hybrid Flow",
+          "requires": ["implicit-flow"],
           "default": true,
           "summary": "response_type=code id_token などで、認可コードと一部のトークンを認可エンドポイントから同時に返すHybrid Flowを有効にします。",
           "links": [
-            {
-              "label": "OIDC Core 1.0 §3.3",
-              "url": "https://openid.net/specs/openid-connect-core-1_0.html#HybridFlowAuth"
-            }
-          ],
-          "requires": [
-            "implicit-flow"
+            { "label": "OIDC Core 1.0 §3.3", "url": "https://openid.net/specs/openid-connect-core-1_0.html#HybridFlowAuth" }
           ]
         },
         {
@@ -232,10 +173,7 @@
           "default": true,
           "summary": "Discoveryと同じメタデータを GET /.well-known/oauth-authorization-server でも公開します。OAuth 2.0のクライアントライブラリが設定を自動取得するときに使います。",
           "links": [
-            {
-              "label": "RFC 8414",
-              "url": "https://datatracker.ietf.org/doc/html/rfc8414"
-            }
+            { "label": "RFC 8414", "url": "https://datatracker.ietf.org/doc/html/rfc8414" }
           ]
         }
       ]
