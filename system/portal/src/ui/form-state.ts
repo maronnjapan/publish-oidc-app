@@ -2,8 +2,12 @@ import {
   type CatalogFeature,
   type OptInGroup,
   EXPERIMENTAL_FEATURES,
+  EXTENSION_FEATURES,
   OPTIONAL_FEATURES,
+  OPT_IN_GROUPS,
   choiceItems,
+  findOptInFeature,
+  optInFeatures,
 } from "../shared/catalog";
 import type { CsvEntry } from "../shared/csv";
 import {
@@ -13,6 +17,7 @@ import {
   MAX_USERS,
   REQUIRED_SCOPE,
 } from "../shared/rules";
+import { parseCustomScopesText } from "../shared/custom-scopes";
 import type { CreateAppRequestBody } from "../shared/validation";
 
 /**
@@ -33,7 +38,8 @@ export interface UserDraft {
 
 export interface OptInState {
   enabled: boolean;
-  options: Record<string, boolean>;
+  /** Checkbox options hold booleans; a text option holds what has been typed so far. */
+  options: Record<string, boolean | string>;
 }
 
 export interface CsvPreview {
@@ -50,6 +56,8 @@ export interface Credentials {
 export interface EnabledSummary {
   optional: string[];
   experimental: { label: string; endpoints: string }[];
+  /** What to do outside this portal once the OP exists, e.g. registering a redirect URI. */
+  extension: { label: string; afterCreate: string }[];
 }
 
 /**
@@ -76,6 +84,8 @@ export interface FormState {
   clientType: ClientType;
   /** Optional scopes only; `openid` is always sent and is not a control. */
   scopes: Record<string, boolean>;
+  /** Raw text of the custom-scopes field; parseCustomScopesText() turns it into ids. */
+  customScopesText: string;
   features: Record<FeatureName, boolean>;
   optIn: Record<OptInGroup, Record<string, OptInState>>;
   users: UserDraft[];
@@ -94,7 +104,7 @@ function initialOptIn(features: CatalogFeature[]): Record<string, OptInState> {
       feature.id,
       {
         enabled: false,
-        options: Object.fromEntries((feature.options ?? []).map((option) => [option.id, option.default === true])),
+        options: Object.fromEntries((feature.options ?? []).map((option) => [option.id, option.type === "text" ? "" : option.default === true])),
       },
     ]),
   );
@@ -109,10 +119,15 @@ export function initialFormState(): FormState {
     redirectUrl: "",
     clientType: ((clientTypes.find((item) => item.default) ?? clientTypes[0]).id as ClientType),
     scopes: Object.fromEntries(scopeItems.map((item) => [item.id, item.default === true])),
+    customScopesText: "",
     features: Object.fromEntries(
       FEATURE_NAMES.map((name) => [name, featureItems.find((item) => item.id === name)?.default === true]),
     ) as Record<FeatureName, boolean>,
-    optIn: { optional: initialOptIn(OPTIONAL_FEATURES), experimental: initialOptIn(EXPERIMENTAL_FEATURES) },
+    optIn: {
+      optional: initialOptIn(OPTIONAL_FEATURES),
+      experimental: initialOptIn(EXPERIMENTAL_FEATURES),
+      extension: initialOptIn(EXTENSION_FEATURES),
+    },
     users: [{ id: 1, username: "", password: "" }],
     nextUserId: 2,
     csv: null,
@@ -123,14 +138,80 @@ export function initialFormState(): FormState {
   };
 }
 
+/**
+ * Keeps the form from holding a feature without the features it requires (the catalog's
+ * `requires`), the same way refresh tokens and `offline_access` are coupled: the Worker
+ * rejects the combination, so the form must not be able to produce it.
+ *
+ * Turning a feature on turns its requirements on with it, transitively; turning a feature
+ * off turns off whatever requires it. Both loops run to a fixed point, so a chain of
+ * requirements settles in one dispatch.
+ */
+function withOptIn(state: FormState, group: OptInGroup, id: string, enabled: boolean): FormState {
+  const current = state.optIn[group][id];
+  if (!current || current.enabled === enabled) return state;
+  return { ...state, optIn: { ...state.optIn, [group]: { ...state.optIn[group], [id]: { ...current, enabled } } } };
+}
+
+function enableWithRequirements(state: FormState, requires: readonly string[] | undefined): FormState {
+  let next = state;
+  for (const id of requires ?? []) {
+    if ((FEATURE_NAMES as readonly string[]).includes(id)) {
+      if (next.features[id as FeatureName]) continue;
+      next = enableWithRequirements(
+        { ...next, features: { ...next.features, [id]: true } },
+        choiceItems("feature").find((item) => item.id === id)?.requires,
+      );
+      continue;
+    }
+    const found = findOptInFeature(id);
+    if (!found || next.optIn[found.group][id]?.enabled) continue;
+    next = enableWithRequirements(withOptIn(next, found.group, id, true), found.feature.requires);
+  }
+  return next;
+}
+
+function requirementMissing(state: FormState, requires: readonly string[] | undefined): boolean {
+  return (requires ?? []).some((id) =>
+    (FEATURE_NAMES as readonly string[]).includes(id)
+      ? state.features[id as FeatureName] !== true
+      : !OPT_IN_GROUPS.some((group) => state.optIn[group][id]?.enabled),
+  );
+}
+
+function disableDependents(state: FormState): FormState {
+  let next = state;
+  for (let changed = true; changed; ) {
+    changed = false;
+    // Standard features can depend on each other too (hybrid-flow on implicit-flow).
+    for (const item of choiceItems("feature")) {
+      if (next.features[item.id as FeatureName] && requirementMissing(next, item.requires)) {
+        next = { ...next, features: { ...next.features, [item.id]: false } };
+        changed = true;
+      }
+    }
+    for (const group of OPT_IN_GROUPS) {
+      for (const feature of optInFeatures(group)) {
+        if (!next.optIn[group][feature.id]?.enabled) continue;
+        if (requirementMissing(next, feature.requires)) {
+          next = withOptIn(next, group, feature.id, false);
+          changed = true;
+        }
+      }
+    }
+  }
+  return next;
+}
+
 export type FormAction =
   | { type: "set-name"; value: string }
   | { type: "set-redirect-url"; value: string }
   | { type: "set-client-type"; value: ClientType }
   | { type: "toggle-scope"; id: string; value: boolean }
+  | { type: "set-custom-scopes"; value: string }
   | { type: "toggle-feature"; id: FeatureName; value: boolean }
   | { type: "toggle-opt-in"; group: OptInGroup; id: string; value: boolean }
-  | { type: "toggle-opt-in-option"; group: OptInGroup; id: string; option: string; value: boolean }
+  | { type: "toggle-opt-in-option"; group: OptInGroup; id: string; option: string; value: boolean | string }
   | { type: "add-user" }
   | { type: "remove-user"; id: number }
   | { type: "set-user"; id: number; field: "username" | "password"; value: string }
@@ -151,23 +232,24 @@ export function formReducer(state: FormState, action: FormAction): FormState {
       return { ...state, clientType: action.value };
     case "toggle-scope":
       return { ...state, scopes: { ...state.scopes, [action.id]: action.value } };
+    case "set-custom-scopes":
+      return { ...state, customScopesText: action.value };
     case "toggle-feature": {
       const features = { ...state.features, [action.id]: action.value };
       // Turning refresh tokens off takes offline_access with it: the Worker rejects the
       // combination, so the form must not be able to hold it.
       const scopes =
         action.id === "refresh-token" && !action.value ? { ...state.scopes, offline_access: false } : state.scopes;
-      return { ...state, features, scopes };
+      // Turning a feature on brings what it requires; turning one off takes whatever requires
+      // it along, standard and opt-in alike.
+      return action.value
+        ? enableWithRequirements({ ...state, features, scopes }, choiceItems("feature").find((item) => item.id === action.id)?.requires)
+        : disableDependents({ ...state, features, scopes });
     }
     case "toggle-opt-in": {
-      const group = state.optIn[action.group];
-      return {
-        ...state,
-        optIn: {
-          ...state.optIn,
-          [action.group]: { ...group, [action.id]: { ...group[action.id], enabled: action.value } },
-        },
-      };
+      const toggled = withOptIn(state, action.group, action.id, action.value);
+      if (!action.value) return disableDependents(toggled);
+      return enableWithRequirements(toggled, optInFeatures(action.group).find((feature) => feature.id === action.id)?.requires);
     }
     case "toggle-opt-in-option": {
       const group = state.optIn[action.group];
@@ -240,14 +322,24 @@ export function selectedScopes(state: FormState): string[] {
     ...choiceItems("scope")
       .filter((item) => item.id !== REQUIRED_SCOPE && state.scopes[item.id])
       .map((item) => item.id),
+    ...customScopeIds(state),
   ];
 }
 
-export function selectedOptIn(state: FormState, group: OptInGroup): Record<string, Record<string, boolean>> {
+/** The custom-scope ids the person typed, parsed the same way the field will send them. */
+export function customScopeIds(state: FormState): string[] {
+  return parseCustomScopesText(state.customScopesText);
+}
+
+export function selectedOptIn(state: FormState, group: OptInGroup): Record<string, Record<string, boolean | string>> {
   return Object.fromEntries(
     Object.entries(state.optIn[group])
       .filter(([, value]) => value.enabled)
-      .map(([id, value]) => [id, value.options]),
+      .map(([id, value]) => [
+        id,
+        // Text values are sent trimmed: a pasted client ID often drags a trailing newline along.
+        Object.fromEntries(Object.entries(value.options).map(([name, option]) => [name, typeof option === "string" ? option.trim() : option])),
+      ]),
   );
 }
 
@@ -260,6 +352,7 @@ export function toRequestBody(state: FormState): CreateAppRequestBody {
     features: state.features,
     optional: selectedOptIn(state, "optional"),
     experimental: selectedOptIn(state, "experimental"),
+    extension: selectedOptIn(state, "extension"),
     users: state.users.map((user) => ({ username: user.username.trim(), password: user.password })),
   };
 }
@@ -274,5 +367,8 @@ export function enabledSummary(state: FormState): EnabledSummary {
       label: feature.label,
       endpoints: feature.endpoints.join(" / "),
     })),
+    extension: labels("extension", EXTENSION_FEATURES)
+      .filter((feature) => feature.after_create)
+      .map((feature) => ({ label: feature.label, afterCreate: feature.after_create ?? "" })),
   };
 }

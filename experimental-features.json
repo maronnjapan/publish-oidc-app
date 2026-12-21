@@ -3,39 +3,6 @@
   "note": "@maronn-openid-connect/experimental の機能カタログ。ポータルUI・生成スクリプト・追従チェックが共通で参照する単一の情報源です。status が supported の機能だけがポータルUIに表示され、CLIの --enable へ渡されます。summary は作成画面にそのまま出る説明文、links は任意の参考リンク（外部URLなら url、このリポジトリ内のMarkdownなら doc）です。scripts/check-package-updates.mjs が新しいsubpath exportを見つけると status: detected として追記します（配線手順は docs/experimental.md、説明とリンクの書き方は docs/choices.md）。",
   "features": [
     {
-      "id": "par",
-      "status": "supported",
-      "subpath": "@maronn-openid-connect/experimental/par",
-      "label": "PAR（Pushed Authorization Requests）",
-      "spec": "RFC 9126",
-      "summary": "認可リクエストをバックチャネルで事前POSTし、返却された request_uri を /authorize に渡します。パラメータがブラウザのURLに載らず、改ざんもできません。",
-      "links": [
-        {
-          "label": "RFC 9126",
-          "url": "https://datatracker.ietf.org/doc/html/rfc9126"
-        },
-        {
-          "label": "このリポジトリでの実装メモ",
-          "doc": "docs/experimental.md"
-        }
-      ],
-      "endpoints": [
-        "POST /par"
-      ],
-      "discovery": [
-        "pushed_authorization_request_endpoint",
-        "require_pushed_authorization_requests"
-      ],
-      "options": [
-        {
-          "id": "required",
-          "label": "PARを必須にする",
-          "default": false,
-          "hint": "有効にすると request_uri のない /authorize を拒否します（require_pushed_authorization_requests=true）。"
-        }
-      ]
-    },
-    {
       "id": "token-exchange",
       "status": "supported",
       "subpath": "@maronn-openid-connect/experimental/token-exchange",
@@ -57,30 +24,6 @@
       ],
       "discovery": [
         "grant_types_supported"
-      ],
-      "options": []
-    },
-    {
-      "id": "jarm",
-      "status": "supported",
-      "subpath": "@maronn-openid-connect/experimental/jarm",
-      "label": "JARM（JWT Secured Authorization Response Mode）",
-      "spec": "JARM",
-      "summary": "response_mode=query.jwt（または jwt）を指定したリクエストに限り、認可レスポンス（code / state / エラー）を平文のクエリパラメータではなく署名付きJWT1個にまとめて返します。",
-      "links": [
-        {
-          "label": "JARM (OpenID Foundation FAPI WG)",
-          "url": "https://openid.net/specs/oauth-v2-jarm-final.html"
-        },
-        {
-          "label": "このリポジトリでの実装メモ",
-          "doc": "docs/experimental.md"
-        }
-      ],
-      "endpoints": [],
-      "discovery": [
-        "response_modes_supported",
-        "authorization_signing_alg_values_supported"
       ],
       "options": []
     },
@@ -110,6 +53,57 @@
       "discovery": [
         "device_authorization_endpoint",
         "grant_types_supported"
+      ],
+      "options": []
+    },
+    {
+      "id": "id-jag",
+      "status": "supported",
+      "subpath": "@maronn-openid-connect/experimental/id-jag",
+      "label": "ID-JAG（Cross-App Access）",
+      "spec": "draft-ietf-oauth-identity-assertion-authz-grant-04",
+      "summary": "他のOPが発行したID Tokenやこのアプリの認証情報を、別ドメインの認可サーバー向けの短命なID-JAGへ交換・引き換えします（Cross-App Access）。",
+      "links": [
+        {
+          "label": "draft-ietf-oauth-identity-assertion-authz-grant-04",
+          "url": "https://datatracker.ietf.org/doc/html/draft-ietf-oauth-identity-assertion-authz-grant-04"
+        },
+        {
+          "label": "このリポジトリでの実装メモ",
+          "doc": "docs/experimental.md"
+        }
+      ],
+      "endpoints": [],
+      "discovery": [
+        "grant_types_supported",
+        "identity_chaining_requested_token_types_supported",
+        "authorization_grant_profiles_supported"
+      ],
+      "options": []
+    },
+    {
+      "id": "wag-draft-02",
+      "status": "supported",
+      "subpath": "@maronn-openid-connect/experimental/wag-draft-02",
+      "label": "WAG（Workload Authorization Grant, draft-02）",
+      "spec": "draft-carleton-workload-authz-grant-02",
+      "summary": "信頼するWorkload Identity Providerが署名したアサーションを /token のjwt-bearerグラントで受け取り、Agentのアクセストークンを発行します。信頼先は空で、編集するまで全て拒否します。",
+      "links": [
+        {
+          "label": "draft-carleton-workload-authz-grant-02",
+          "url": "https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant-02"
+        },
+        {
+          "label": "このリポジトリでの実装メモ",
+          "doc": "docs/experimental.md"
+        }
+      ],
+      "endpoints": [
+        "POST /token (grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer)"
+      ],
+      "discovery": [
+        "grant_types_supported",
+        "authorization_grant_profiles_supported"
       ],
       "options": []
     }

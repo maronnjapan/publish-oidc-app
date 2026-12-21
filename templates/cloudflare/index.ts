@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
-import type { ClientInfo, SigningKey, SigningKeyProvider, TokenClientInfo } from '@maronn-openid-connect/core';
+// Since cli 0.21 the CLI generates core itself (oidc-provider/core/), so the types come from
+// the generated tree: they are the ones applyOidc() is actually compiled against.
+import type { ClientInfo, SigningKey, SigningKeyProvider, TokenClientInfo } from './oidc-provider/core/index.js';
 import { applyOidc } from './oidc-provider/apply.js';
-import { createD1DeviceAuthorizationStore, createD1ParStore, createD1ProviderStores } from './oidc-provider/persistence.js';
+import { createD1CibaAuthenticationRequestStore, createD1CibaLoginTransactionStore, createD1DeviceAuthorizationStore, createD1ProviderStores } from './oidc-provider/persistence.js';
 
 interface Env {
   DB: D1Database;
@@ -18,7 +20,7 @@ type SigningJwk = JsonWebKey & { kid: string; n: string; e: string };
 /**
  * Enabled @maronn-openid-connect/experimental features, keyed by feature id (see
  * experimental-features.json). Written by scripts/generate-op.mjs at generation time
- * rather than read from a Worker variable: options such as PAR's `required` are security
+ * rather than read from a Worker variable: options of these opt-in groups are security
  * decisions, and a mutable binding could silently downgrade a deployed OP.
  */
 const EXPERIMENTAL_FEATURES: Record<string, Record<string, unknown>> = {};
@@ -30,6 +32,14 @@ const EXPERIMENTAL_FEATURES: Record<string, Record<string, unknown>> = {};
  * later binding edit can switch off is not one.
  */
 const OPTIONAL_FEATURES: Record<string, Record<string, unknown>> = {};
+
+/**
+ * Enabled extension features of @maronn-openid-connect/cli (see extension-features.json),
+ * with the values the publisher typed in (google-login's OAuth client ID). Written at
+ * generation time like the two groups above; scripts/generate-op.mjs also wires the
+ * runtime pieces an extension needs into createWorkerApp (EXTENSION_WIRING).
+ */
+const EXTENSION_FEATURES: Record<string, Record<string, unknown>> = {};
 
 let cachedSigningKey: Promise<SigningKey> | undefined;
 
@@ -44,6 +54,11 @@ function signingKeyProvider(jwkText: string): SigningKeyProvider {
       })();
       return cachedSigningKey;
     },
+    // The generated app calls getSigningKeys() directly (core 0.6 / cli 0.11), so a
+    // single-key provider has to answer it too.
+    async getSigningKeys(): Promise<SigningKey[]> {
+      return [await this.getSigningKey()];
+    },
   };
 }
 
@@ -54,21 +69,34 @@ function createWorkerApp(env: Env): Hono<{ Bindings: Env; Variables: Record<stri
   const clientResolver = { findClient: async (clientId: string) => clientId === client.clientId ? client : null };
 
   app.use('*', async (c, next) => {
-    c.set('allowedScopes', scopes);
-    // applyOidc only falls back to the generated in-memory PAR / device authorization
-    // stores when nothing is already in context, so seed the D1-backed ones here (see
-    // scripts/generate-op.mjs). Harmless to set when the corresponding experimental
-    // feature was not selected: the generated routes that would read it do not exist.
-    c.set('parStore', createD1ParStore(env.DB, env.OP_ID));
-    c.set('deviceAuthorizationStore', createD1DeviceAuthorizationStore(env.DB, env.OP_ID));
+    await next();
+    // Set on the finished response, not before the handler: the generated endpoints build
+    // their own Response (the login, consent and logout pages among them), and headers
+    // prepared on the context beforehand are not copied onto a Response a handler returns.
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'no-referrer');
     c.header('X-Frame-Options', 'DENY');
-    await next();
   });
 
+  // The generated in-memory device authorization / CIBA stores would forget everything on the
+  // next isolate. A feature's context hook reads the applyOidc options, and
+  // scripts/generate-op.mjs patches these two hooks to prefer the D1-backed store given here.
+  // Harmless when the feature was not selected: no hook reads it. Spread in so the generated
+  // ApplyOidcOptions type, which does not declare them, stays satisfied. (The PAR and dynamic
+  // client stores need no patch since cli 0.21: they are members of ProviderStores, which
+  // createD1ProviderStores() fills in.)
+  const d1FeatureStores = {
+    deviceAuthorizationStore: createD1DeviceAuthorizationStore(env.DB, env.OP_ID),
+    cibaAuthenticationRequestStore: createD1CibaAuthenticationRequestStore(env.DB, env.OP_ID),
+    cibaLoginTransactionStore: createD1CibaLoginTransactionStore(env.DB, env.OP_ID),
+  };
+
   applyOidc(app, {
-    config: { issuer: env.OP_ISSUER },
+    // allowedScopes is not a CLI setting: createProviderConfig() keeps unknown keys, so the
+    // publisher's scope selection reaches every step through deps.config, where the patches
+    // of scripts/generate-op.mjs enforce it (and discovery advertises it).
+    config: { issuer: env.OP_ISSUER, allowedScopes: scopes } as { issuer: string },
+    ...d1FeatureStores,
     signingKeyProvider: signingKeyProvider(env.OIDC_SIGNING_JWK),
     clientResolver,
     tokenClientResolver: clientResolver,
@@ -83,6 +111,7 @@ function createWorkerApp(env: Env): Hono<{ Bindings: Env; Variables: Record<stri
     client_type: client.clientType,
     scopes_supported: scopes,
     optional_features: Object.keys(OPTIONAL_FEATURES),
+    extension_features: Object.keys(EXTENSION_FEATURES),
     experimental_features: Object.keys(EXPERIMENTAL_FEATURES),
     discovery: env.OP_ISSUER + '/.well-known/openid-configuration',
   }));

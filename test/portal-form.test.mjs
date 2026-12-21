@@ -90,7 +90,7 @@ function body() {
     redirect_url: "https://client.example/callback",
     client_type: "public",
     scopes: ["openid"],
-    features: { pkce: true, "refresh-token": true, introspection: true, revocation: true, "request-object": true },
+    features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": true, "implicit-flow": true, "hybrid-flow": true, "oauth-authorization-server-metadata": true },
     users: [{ username: "alice", password: "correct-horse-battery" }],
   };
 }
@@ -133,6 +133,30 @@ test("openid is always sent and is never a choice", () => {
   assert.equal("openid" in state.initialFormState().scopes, false);
 });
 
+test("custom scopes are parsed from the free-text field, deduplicated, and appended to the selection", () => {
+  const withCustom = reduce(state.initialFormState(), {
+    type: "set-custom-scopes",
+    value: " reports.read, reports.write  reports.read\n",
+  });
+  assert.deepEqual(state.customScopeIds(withCustom), ["reports.read", "reports.write"]);
+  assert.deepEqual(state.selectedScopes(withCustom), ["openid", "reports.read", "reports.write"]);
+  assert.equal(validation.customScopesError(withCustom), "");
+});
+
+test("an invalid or excessive custom scope is reported without touching the standard scopes", () => {
+  const badChars = reduce(state.initialFormState(), { type: "set-custom-scopes", value: "Reports Read!" });
+  assert.notEqual(validation.customScopesError(badChars), "");
+
+  const tooMany = reduce(state.initialFormState(), {
+    type: "set-custom-scopes",
+    value: Array.from({ length: 11 }, (_, index) => `custom${index}`).join(","),
+  });
+  assert.notEqual(validation.customScopesError(tooMany), "");
+
+  const clean = reduce(state.initialFormState(), { type: "set-custom-scopes", value: "" });
+  assert.equal(validation.customScopesError(clean), "");
+});
+
 test("accounts are capped at five and the last row cannot be removed", () => {
   let current = state.initialFormState();
   for (let index = 0; index < 10; index += 1) current = state.formReducer(current, { type: "add-user" });
@@ -163,26 +187,76 @@ test("a clean CSV replaces the account rows and clears the previous errors", () 
 test("opt-in options are only selectable through their feature", () => {
   const enabled = reduce(
     state.initialFormState(),
-    { type: "toggle-opt-in", group: "experimental", id: "par", value: true },
-    { type: "toggle-opt-in-option", group: "experimental", id: "par", option: "required", value: true },
+    { type: "toggle-opt-in", group: "extension", id: "par", value: true },
+    { type: "toggle-opt-in-option", group: "extension", id: "par", option: "required", value: true },
   );
-  assert.deepEqual(state.selectedOptIn(enabled, "experimental"), { par: { required: true } });
+  assert.deepEqual(state.selectedOptIn(enabled, "extension"), { par: { required: true } });
 
   // Turning the feature back off drops it from the request entirely, options and all.
-  const disabled = state.formReducer(enabled, { type: "toggle-opt-in", group: "experimental", id: "par", value: false });
-  assert.deepEqual(state.selectedOptIn(disabled, "experimental"), {});
+  const disabled = state.formReducer(enabled, { type: "toggle-opt-in", group: "extension", id: "par", value: false });
+  assert.deepEqual(state.selectedOptIn(disabled, "extension"), {});
+});
+
+test("a feature that requires another one switches it on, and goes off with it", () => {
+  // The CLI refuses backchannel-logout / session-management without rp-initiated-logout.
+  const on = reduce(state.initialFormState(), { type: "toggle-opt-in", group: "extension", id: "session-management", value: true });
+  assert.deepEqual(Object.keys(state.selectedOptIn(on, "extension")).sort(), ["rp-initiated-logout", "session-management"]);
+  assert.equal(shared.parseCreateApp(state.toRequestBody({ ...filledState(), optIn: on.optIn })).ok, true);
+
+  // Turning the dependent off leaves what it required alone: that was a choice of its own.
+  const dependentOff = state.formReducer(on, { type: "toggle-opt-in", group: "extension", id: "session-management", value: false });
+  assert.deepEqual(Object.keys(state.selectedOptIn(dependentOff, "extension")), ["rp-initiated-logout"]);
+
+  // Turning the requirement off takes every feature that needs it along.
+  const requirementOff = state.formReducer(on, { type: "toggle-opt-in", group: "extension", id: "rp-initiated-logout", value: false });
+  assert.deepEqual(state.selectedOptIn(requirementOff, "extension"), {});
+
+  // A requirement can be a standard feature too: jwt-introspection-response needs introspection.
+  const withoutIntrospection = reduce(state.initialFormState(), { type: "toggle-feature", id: "introspection", value: false });
+  const jwt = state.formReducer(withoutIntrospection, { type: "toggle-opt-in", group: "extension", id: "jwt-introspection-response", value: true });
+  assert.equal(jwt.features.introspection, true);
+  const introspectionOff = state.formReducer(jwt, { type: "toggle-feature", id: "introspection", value: false });
+  assert.deepEqual(state.selectedOptIn(introspectionOff, "extension"), {});
+
+  // Standard features are coupled the same way: hybrid-flow cannot be generated without implicit-flow.
+  const implicitOff = reduce(state.initialFormState(), { type: "toggle-feature", id: "implicit-flow", value: false });
+  assert.equal(implicitOff.features["hybrid-flow"], false);
+  const hybridOn = state.formReducer(implicitOff, { type: "toggle-feature", id: "hybrid-flow", value: true });
+  assert.equal(hybridOn.features["implicit-flow"], true);
 });
 
 test("the request body the form builds is one the Worker accepts", () => {
   const ready = reduce(
     filledState(),
     { type: "toggle-scope", id: "profile", value: true },
-    { type: "toggle-opt-in", group: "optional", id: "transaction-binding", value: true },
+    { type: "set-custom-scopes", value: "reports.read" },
   );
   const parsed = shared.parseCreateApp(state.toRequestBody(ready));
   assert.equal(parsed.ok, true, parsed.message);
-  assert.deepEqual(parsed.value.scopes, ["openid", "profile"]);
-  assert.deepEqual(parsed.value.optional, { "transaction-binding": {} });
+  assert.deepEqual(parsed.value.scopes, ["openid", "profile", "reports.read"]);
+  assert.deepEqual(parsed.value.optional, {});
+});
+
+test("a text option is required once its feature is on, and is sent trimmed", () => {
+  const clientId = "1234567890-abc.apps.googleusercontent.com";
+  const feature = (value) => ({ type: "toggle-opt-in-option", group: "extension", id: "google-login", option: "clientId", value });
+
+  // Unticked, the empty field is not an error and the feature is absent from the request.
+  assert.equal(validation.formErrors(filledState()).valid, true);
+  assert.deepEqual(state.toRequestBody(filledState()).extension, {});
+
+  const enabled = reduce(filledState(), { type: "toggle-opt-in", group: "extension", id: "google-login", value: true });
+  const key = validation.optInErrorKey("extension", "google-login", "clientId");
+  assert.equal(validation.formErrors(enabled).valid, false);
+  assert.match(validation.formErrors(enabled).optIn[key], /入力してください/);
+  assert.match(validation.formErrors(reduce(enabled, feature("nope"))).optIn[key], /形式が正しくありません/);
+
+  const filled = reduce(enabled, feature(`  ${clientId}\n`));
+  assert.equal(validation.formErrors(filled).valid, true);
+  assert.deepEqual(state.selectedOptIn(filled, "extension"), { "google-login": { clientId, requireVerifiedEmail: false } });
+  const parsed = shared.parseCreateApp(state.toRequestBody(filled));
+  assert.equal(parsed.ok, true, parsed.message);
+  assert.deepEqual(parsed.value.extension, { "google-login": { clientId, requireVerifiedEmail: false } });
 });
 
 test("field errors name the field, and a valid form reports none", () => {
@@ -246,7 +320,7 @@ test("an invalid form is not sent, and the fields are asked to show why", async 
 });
 
 test("a creation polls until the OP is deployed and then shows the credentials once", async () => {
-  const ready = reduce(filledState(), { type: "toggle-opt-in", group: "experimental", id: "par", value: true });
+  const ready = reduce(filledState(), { type: "toggle-opt-in", group: "experimental", id: "device-authorization-grant", value: true });
   const target = recorder(ready);
   const statuses = ["pending", "generating", "deployed"];
   await submit.createOp({
@@ -272,7 +346,7 @@ test("a creation polls until the OP is deployed and then shows the credentials o
   assert.equal(submission.url, "https://maronn-op-abc123defg.example.workers.dev");
   assert.deepEqual(submission.credentials, { clientId: "client_x", clientSecret: "secret_y" });
   assert.deepEqual(submission.enabled.experimental, [
-    { label: "PAR（Pushed Authorization Requests）", endpoints: "POST /par" },
+    { label: "Device Authorization Grant", endpoints: "POST /device_authorization / GET,POST /device / POST /device/login / POST /device/approve" },
   ]);
   assert.match(target.messages().join("\n"), /現在: generating/);
 });

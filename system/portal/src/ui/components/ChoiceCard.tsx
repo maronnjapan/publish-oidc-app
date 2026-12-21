@@ -1,4 +1,4 @@
-import type { ChoiceItem } from "../../shared/catalog";
+import { type ChoiceItem, featureLabel } from "../../shared/catalog";
 import type { ComponentChildren } from "preact";
 import { Hint } from "./Hints";
 
@@ -49,6 +49,11 @@ export function ChoiceCard({
               {item.required ? "（必須）" : ""}
             </label>
             <Hint links={item.links}>{item.summary}</Hint>
+            {item.requires && item.requires.length > 0 ? (
+              <Hint>
+                「{item.requires.map(featureLabel).join("」「")}」が必要です。有効にすると一緒に有効になり、そちらを無効にするとこの機能も無効になります。
+              </Hint>
+            ) : null}
           </div>
         ))}
         {children}

@@ -7,11 +7,32 @@
  * test compared them by extracting source text.
  */
 
-export const FEATURE_NAMES = ["pkce", "refresh-token", "introspection", "revocation", "request-object"] as const;
+export const FEATURE_NAMES = ["pkce", "refresh-token", "client-credentials", "introspection", "revocation", "request-object", "form-post-response-mode", "implicit-flow", "hybrid-flow", "oauth-authorization-server-metadata"] as const;
 export type FeatureName = (typeof FEATURE_NAMES)[number];
 
 export const OPTIONAL_SCOPES = ["profile", "email", "address", "phone", "offline_access"] as const;
 export const REQUIRED_SCOPE = "openid";
+
+/**
+ * Custom scopes: application-specific scope ids the publisher declares for this OP, beyond
+ * the six standard ones above. They ride in the same `scopes` array — anything that is not
+ * `openid` or one of `OPTIONAL_SCOPES` is by construction custom — and are generated with
+ * the CLI's `--scope` option (see docs/custom-scopes.md). The pattern is stricter than the
+ * CLI's own RFC 6749 §3.3 scope-token rule (which allows almost any printable ASCII) so a
+ * declared id stays readable and cannot collide with `--scope`'s own comma separator.
+ */
+export const CUSTOM_SCOPE_PATTERN = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
+export const CUSTOM_SCOPE_MAX_LENGTH = 40;
+export const MAX_CUSTOM_SCOPES = 10;
+
+export function isValidCustomScope(value: string): boolean {
+  return (
+    value.length <= CUSTOM_SCOPE_MAX_LENGTH &&
+    CUSTOM_SCOPE_PATTERN.test(value) &&
+    value !== REQUIRED_SCOPE &&
+    !(OPTIONAL_SCOPES as readonly string[]).includes(value)
+  );
+}
 
 export const CLIENT_TYPES = ["public", "confidential"] as const;
 export type ClientType = (typeof CLIENT_TYPES)[number];
@@ -60,6 +81,28 @@ export function isValidUsername(value: string): boolean {
 
 export function isValidPassword(value: string): boolean {
   return value.length >= PASSWORD_MIN_LENGTH && value.length <= PASSWORD_MAX_LENGTH;
+}
+
+/**
+ * A feature whose catalog entry lists `requires` cannot be generated without those features
+ * (the CLI refuses `--enable backchannel-logout` without rp-initiated-logout, for one). A
+ * requirement is met by a standard feature that is on or by an opt-in feature that is
+ * selected, whatever its group. `selected` is every feature that is on, standard ones
+ * included (hybrid-flow requires implicit-flow). Returns the first unmet one of each. The
+ * form never holds such a selection (the reducer couples the toggles); the Worker rejects it.
+ */
+export function unmetRequirements(
+  selected: readonly { id: string; requires?: readonly string[] }[],
+  features: Partial<Record<FeatureName, boolean>>,
+): { id: string; missing: string }[] {
+  const enabled = new Set<string>([
+    ...FEATURE_NAMES.filter((name) => features[name] === true),
+    ...selected.map((feature) => feature.id),
+  ]);
+  return selected.flatMap((feature) => {
+    const missing = (feature.requires ?? []).find((id) => !enabled.has(id));
+    return missing === undefined ? [] : [{ id: feature.id, missing }];
+  });
 }
 
 /**

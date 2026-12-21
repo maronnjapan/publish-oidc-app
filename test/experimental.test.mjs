@@ -4,9 +4,10 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
 import { EXPERIMENTAL_WIRING, generateOp, parseExperimentalSelection } from "../scripts/generate-op.mjs";
 import { bundle, readExperimentalCatalog, supportedFeatures } from "../scripts/lib.mjs";
+import { importOpWorker } from "./support/build.mjs";
+import { transactionFields, withCookieJar } from "./support/cookie-jar.mjs";
 import { MemoryD1, base64Url, signingEnvironment } from "./support/d1-mock.mjs";
 
 const config = {
@@ -16,19 +17,22 @@ const config = {
   client_id: "client_exp123456789",
   client_secret: "experimental-secret-long-enough-for-testing",
   scopes: ["openid", "profile", "email"],
-  features: { pkce: true, "refresh-token": true, introspection: true, revocation: true, "request-object": true },
+  features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false, "oauth-authorization-server-metadata": true },
 };
 
 const temporary = await mkdtemp(path.join(os.tmpdir(), "oidc-experimental-test-"));
 
 /** The experimental selection is baked into the generated code, so each mode is its own OP. */
-async function buildWorker(opId, experimental) {
+async function buildWorker(opId, experimental, prepare) {
   const configPath = path.join(temporary, `${opId}.json`);
   await writeFile(configPath, JSON.stringify({ ...config, op_id: opId, experimental }));
   const generated = await generateOp(opId, configPath);
+  // A hand edit of the generated OP (what a publisher does to a fail-safe default), applied
+  // before bundling so a test can reach the code behind that default.
+  await prepare?.(generated);
   const workerPath = path.join(temporary, `${opId}.mjs`);
   await writeFile(workerPath, await bundle(generated.entryPoint, { absWorkingDir: generated.appDirectory }));
-  const worker = await import(`${pathToFileURL(workerPath).href}?${Date.now()}`);
+  const worker = await importOpWorker(workerPath);
   const issuer = `https://${opId}.example.workers.dev`;
   const context = { waitUntil() {}, passThroughOnException() {} };
   return {
@@ -38,19 +42,17 @@ async function buildWorker(opId, experimental) {
       const DB = new MemoryD1();
       await DB.addUser(opId, "alice", "password-123");
       const runtimeEnv = await signingEnvironment(issuer, opId, { ...config, op_id: opId }, DB, experimental);
-      return { DB, fetch: (request) => worker.default.fetch(request, runtimeEnv, context) };
+      return { DB, fetch: withCookieJar((request) => worker.default.fetch(request, runtimeEnv, context)) };
     },
   };
 }
 
-const required = await buildWorker("maronn-op-parreq12345", { par: { required: true } });
-const optional = await buildWorker("maronn-op-paropt12345", { par: {} });
 const exchange = await buildWorker("maronn-op-exch12345678", { "token-exchange": {} });
-const jarm = await buildWorker("maronn-op-jarm12345678", { jarm: {} });
 const device = await buildWorker("maronn-op-device1234567", { "device-authorization-grant": {} });
+const idJag = await buildWorker("maronn-op-idjag12345678", { "id-jag": {} });
+const wag = await buildWorker("maronn-op-wag1234567890", { "wag-draft-02": {} });
 
-/** Decodes a JARM response JWT's payload without verifying the signature (RS256 signing is CLI-owned and covered by its own conformance suite; this repository's wiring is what these tests exercise). */
-function decodeJarmPayload(jwt) {
+function decodeJwtPayload(jwt) {
   const [, payload] = jwt.split(".");
   return JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
 }
@@ -82,18 +84,33 @@ async function pushAuthorizationRequest(fetchWorker, issuer, overrides = {}) {
 /** Drives login + consent for an authorization request that already reached /login. */
 async function completeLogin(fetchWorker, issuer, location) {
   const loginUrl = new URL(location, issuer);
-  const transactionId = loginUrl.searchParams.get("transaction_id");
   const csrfToken = (await (await fetchWorker(new Request(loginUrl))).text()).match(/name="csrf_token" value="([^"]+)"/)?.[1];
-  const login = await fetchWorker(new Request(`${issuer}/login`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ transaction_id: transactionId, csrf_token: csrfToken, username: "alice", password: "password-123" }) }));
-  const consent = await fetchWorker(new Request(new URL(login.headers.get("location"), issuer), { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ transaction_id: transactionId, csrf_token: csrfToken, action: "approve" }) }));
+  const login = await fetchWorker(new Request(loginUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...transactionFields(loginUrl), csrf_token: csrfToken, username: "alice", password: "password-123" }) }));
+  const consentUrl = new URL(login.headers.get("location"), issuer);
+  const consent = await fetchWorker(new Request(consentUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...transactionFields(consentUrl), csrf_token: csrfToken, action: "approve" }) }));
   return new URL(consent.headers.get("location"));
 }
 
+/** The Workload Identity Provider the trusted WAG OP below registers by hand. */
+const WAG_IDP = "https://workload-idp.example";
+const wagIdpKeys = await webcrypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+const wagIdpJwk = { ...(await webcrypto.subtle.exportKey("jwk", wagIdpKeys.publicKey)), alg: "RS256", use: "sig", kid: "wag-idp" };
+const wagTrusted = await buildWorker("maronn-op-wagtrust12345", { "wag-draft-02": {} }, async (generated) => {
+  const file = path.join(generated.appDirectory, "src/oidc-provider/features/wag-draft-02/config.ts");
+  const source = await readFile(file, "utf8");
+  const marker = "registrations: [] as WagDraft02RegistrationConfig[],";
+  assert.ok(source.includes(marker), "the generated wagDraft02Config moved; update this test");
+  // The policy grants `phone`, which the OP knows but the publisher did not select.
+  const registration = `{ id: "idp", issuer: ${JSON.stringify(WAG_IDP)}, jwks: { keys: [${JSON.stringify(wagIdpJwk)}] }, permissions: () => ({ scopes: ["profile", "phone"], resources: ["https://api.example"] }) }`;
+  await writeFile(file, source.replace(marker, `registrations: [${registration}] as WagDraft02RegistrationConfig[],`));
+});
+
+/** Decodes a JWT's payload without verifying the signature (RS256 signing is CLI/package-owned and covered by its own conformance suite; this repository's wiring is what these tests exercise). */
 test("the catalog only advertises features the CLI and the generator both know", async () => {
   const catalog = await readExperimentalCatalog();
   const supported = supportedFeatures(catalog);
-  assert.deepEqual(supported.map((feature) => feature.id).sort(), ["device-authorization-grant", "jarm", "par", "token-exchange"]);
-  const cliHelp = await readFile("node_modules/@maronn-openid-connect/cli/dist/features.js", "utf8");
+  assert.deepEqual(supported.map((feature) => feature.id).sort(), ["device-authorization-grant", "id-jag", "token-exchange", "wag-draft-02"]);
+  const cliHelp = await readFile("node_modules/@maronn-openid-connect/cli/dist/registry.js", "utf8");
   for (const feature of supported) {
     assert.match(feature.subpath, /^@maronn-openid-connect\/experimental\//);
     // The portal offers whatever is `supported`. Without matching wiring — and without
@@ -106,12 +123,14 @@ test("the catalog only advertises features the CLI and the generator both know",
 
 test("experimental option defaults are applied consistently by the generator", async () => {
   const catalog = await readExperimentalCatalog();
-  assert.deepEqual(parseExperimentalSelection({ par: {} }, catalog), { par: { required: false } });
-  assert.deepEqual(parseExperimentalSelection({ par: null }, catalog), { par: { required: false } });
   assert.deepEqual(parseExperimentalSelection({ "token-exchange": {} }, catalog), { "token-exchange": {} });
+  assert.deepEqual(parseExperimentalSelection({ "token-exchange": null }, catalog), { "token-exchange": {} });
   assert.deepEqual(parseExperimentalSelection(undefined, catalog), {});
   assert.throws(() => parseExperimentalSelection({ dpop: {} }, catalog), /is not supported/);
-  assert.throws(() => parseExperimentalSelection({ par: { nope: true } }, catalog), /is not supported/);
+  // par, jarm, ciba and the others left the experimental package in cli 0.21: they are
+  // extension features now, and an id may not cross between the groups.
+  assert.throws(() => parseExperimentalSelection({ par: {} }, catalog), /is not supported/);
+  assert.throws(() => parseExperimentalSelection({ "token-exchange": { nope: true } }, catalog), /is not supported/);
 });
 
 test("an OP without experimental features generates neither the routes nor the metadata", async () => {
@@ -124,105 +143,6 @@ test("an OP without experimental features generates neither the routes nor the m
   assert.deepEqual(JSON.parse(await readFile(path.join(plain.generated.appDirectory, "op.json"), "utf8")).experimental, {});
 });
 
-test("discovery advertises the pushed authorization request endpoint", async () => {
-  const { fetch: fetchWorker } = await required.client();
-  const metadata = await (await fetchWorker(new Request(`${required.issuer}/.well-known/openid-configuration`))).json();
-  assert.equal(metadata.pushed_authorization_request_endpoint, `${required.issuer}/par`);
-  assert.equal(metadata.require_pushed_authorization_requests, true);
-  assert.deepEqual(metadata.scopes_supported, config.scopes);
-
-  const optionalMetadata = await (await (await optional.client()).fetch(new Request(`${optional.issuer}/.well-known/openid-configuration`))).json();
-  assert.notEqual(optionalMetadata.require_pushed_authorization_requests, true);
-});
-
-test("a pushed request_uri drives the authorization code flow to a token", async () => {
-  const { DB, fetch: fetchWorker } = await required.client();
-  const { response: pushed, verifier } = await pushAuthorizationRequest(fetchWorker, required.issuer);
-  assert.equal(pushed.status, 201, await pushed.clone().text());
-  assert.match(pushed.headers.get("cache-control"), /no-store/);
-  const pushedBody = await pushed.json();
-  assert.match(pushedBody.request_uri, /^urn:ietf:params:oauth:request_uri:/);
-  assert.ok(pushedBody.expires_in > 0);
-  // The pushed request is persisted to the shared D1, not to worker memory.
-  assert.ok(DB.kindsInUse().includes("par-request:"));
-  // Client credentials must never be stored alongside the pushed parameters.
-  assert.ok([...DB.records.values()].every((row) => !row.value_json.includes(config.client_secret)));
-
-  const authorizeUrl = new URL(`${required.issuer}/authorize`);
-  authorizeUrl.searchParams.set("client_id", config.client_id);
-  authorizeUrl.searchParams.set("request_uri", pushedBody.request_uri);
-  const authorize = await fetchWorker(new Request(authorizeUrl));
-  assert.equal(authorize.status, 302, await authorize.clone().text());
-
-  const callback = await completeLogin(fetchWorker, required.issuer, authorize.headers.get("location"));
-  assert.equal(callback.searchParams.get("state"), "par-state");
-  const code = callback.searchParams.get("code");
-  assert.ok(code);
-
-  const tokenResponse = await fetchWorker(new Request(`${required.issuer}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: config.redirect_url, client_id: config.client_id, client_secret: config.client_secret, code_verifier: verifier }) }));
-  assert.equal(tokenResponse.status, 200, await tokenResponse.clone().text());
-  assert.ok((await tokenResponse.json()).access_token);
-});
-
-test("a request_uri is single use, including under concurrency", async () => {
-  const { fetch: fetchWorker } = await required.client();
-  const { response: pushed } = await pushAuthorizationRequest(fetchWorker, required.issuer);
-  const authorizeUrl = new URL(`${required.issuer}/authorize`);
-  authorizeUrl.searchParams.set("client_id", config.client_id);
-  authorizeUrl.searchParams.set("request_uri", (await pushed.json()).request_uri);
-  assert.equal((await fetchWorker(new Request(authorizeUrl))).status, 302);
-  assert.equal((await fetchWorker(new Request(authorizeUrl))).status, 400);
-
-  const { fetch: raceFetch } = await required.client();
-  const { response: racePushed } = await pushAuthorizationRequest(raceFetch, required.issuer);
-  const raceUrl = new URL(`${required.issuer}/authorize`);
-  raceUrl.searchParams.set("client_id", config.client_id);
-  raceUrl.searchParams.set("request_uri", (await racePushed.json()).request_uri);
-  const raced = await Promise.all([raceFetch(new Request(raceUrl)), raceFetch(new Request(raceUrl))]);
-  assert.deepEqual(raced.map((response) => response.status).sort(), [302, 400], "only one racing request may spend the pushed reference");
-});
-
-test("required mode rejects an authorization request without a pushed request_uri", async () => {
-  const { fetch: fetchWorker } = await required.client();
-  const authorizeUrl = new URL(`${required.issuer}/authorize`);
-  for (const [name, value] of Object.entries({ response_type: "code", client_id: config.client_id, redirect_uri: config.redirect_url, scope: "openid", state: "s", code_challenge: "x".repeat(43), code_challenge_method: "S256" })) authorizeUrl.searchParams.set(name, value);
-  assert.equal((await fetchWorker(new Request(authorizeUrl))).status, 400);
-});
-
-test("optional mode still accepts a plain authorization request", async () => {
-  const { fetch: fetchWorker } = await optional.client();
-  const authorizeUrl = new URL(`${optional.issuer}/authorize`);
-  for (const [name, value] of Object.entries({ response_type: "code", client_id: config.client_id, redirect_uri: config.redirect_url, scope: "openid", state: "plain", code_challenge: "x".repeat(43), code_challenge_method: "S256" })) authorizeUrl.searchParams.set(name, value);
-  const response = await fetchWorker(new Request(authorizeUrl));
-  assert.equal(response.status, 302);
-  assert.match(response.headers.get("location"), /\/login\?transaction_id=/);
-});
-
-test("the pushed endpoint authenticates the client and enforces the selected scopes", async () => {
-  const { fetch: fetchWorker } = await required.client();
-
-  const wrongSecret = await pushAuthorizationRequest(fetchWorker, required.issuer, { client_secret: "not-the-registered-secret-value" });
-  assert.equal(wrongSecret.response.status, 401);
-  assert.equal((await wrongSecret.response.json()).error, "invalid_client");
-
-  const unsupportedScope = await pushAuthorizationRequest(fetchWorker, required.issuer, { scope: "openid address" });
-  assert.equal(unsupportedScope.response.status, 400);
-  assert.equal((await unsupportedScope.response.json()).error, "invalid_scope");
-
-  const nested = await pushAuthorizationRequest(fetchWorker, required.issuer, { request_uri: "urn:ietf:params:oauth:request_uri:forged" });
-  assert.equal(nested.response.status, 400);
-});
-
-test("a request_uri cannot be redeemed by a different client id", async () => {
-  const { fetch: fetchWorker } = await required.client();
-  const { response: pushed } = await pushAuthorizationRequest(fetchWorker, required.issuer);
-  const authorizeUrl = new URL(`${required.issuer}/authorize`);
-  authorizeUrl.searchParams.set("client_id", "client_someoneelse12");
-  authorizeUrl.searchParams.set("request_uri", (await pushed.json()).request_uri);
-  assert.equal((await fetchWorker(new Request(authorizeUrl))).status, 400);
-});
-
-/** Runs a full authorization-code flow and returns the issued token response. */
 async function issueAccessToken(fetchWorker, issuer) {
   const verifier = "a".repeat(64);
   const challenge = base64Url(new Uint8Array(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
@@ -298,57 +218,6 @@ test("token exchange rejects an unknown subject token", async () => {
     }),
   }));
   assert.equal(response.status, 400);
-});
-
-test("jarm: discovery advertises the JWT response modes only when jarm is enabled", async () => {
-  const { fetch: fetchWorker } = await jarm.client();
-  const metadata = await (await fetchWorker(new Request(`${jarm.issuer}/.well-known/openid-configuration`))).json();
-  assert.deepEqual(metadata.response_modes_supported, ["query", "query.jwt", "jwt"]);
-  assert.deepEqual(metadata.authorization_signing_alg_values_supported, ["RS256"]);
-
-  const { fetch: plainFetch } = await exchange.client();
-  const plainMetadata = await (await plainFetch(new Request(`${exchange.issuer}/.well-known/openid-configuration`))).json();
-  assert.deepEqual(plainMetadata.response_modes_supported, ["query"]);
-  assert.equal("authorization_signing_alg_values_supported" in plainMetadata, false);
-});
-
-test("jarm: an authorization request outside the selected scopes gets its invalid_scope error as a signed JWT", async () => {
-  const { fetch: fetchWorker } = await jarm.client();
-  const authorizeUrl = new URL(`${jarm.issuer}/authorize`);
-  for (const [name, value] of Object.entries({ response_type: "code", client_id: config.client_id, redirect_uri: config.redirect_url, scope: "openid address", state: "jarm-scope-error", response_mode: "query.jwt", code_challenge: "x".repeat(43), code_challenge_method: "S256" })) authorizeUrl.searchParams.set(name, value);
-  const response = await fetchWorker(new Request(authorizeUrl));
-  assert.equal(response.status, 302);
-  const location = new URL(response.headers.get("location"));
-  // JARM Section 2.1: no plain error / error_description / state parameter is added
-  // alongside the signed response.
-  assert.deepEqual([...location.searchParams.keys()], ["response"]);
-  const payload = decodeJarmPayload(location.searchParams.get("response"));
-  assert.equal(payload.error, "invalid_scope");
-  assert.equal(payload.state, "jarm-scope-error");
-});
-
-test("jarm: response_mode=jwt drives the full flow to a token via the signed response", async () => {
-  const { fetch: fetchWorker } = await jarm.client();
-  const verifier = "a".repeat(64);
-  const challenge = base64Url(new Uint8Array(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-  const authorizeUrl = new URL(`${jarm.issuer}/authorize`);
-  for (const [name, value] of Object.entries({ response_type: "code", client_id: config.client_id, redirect_uri: config.redirect_url, scope: "openid profile email", state: "jarm-state", nonce: "jarm-nonce", response_mode: "jwt", code_challenge: challenge, code_challenge_method: "S256" })) authorizeUrl.searchParams.set(name, value);
-  const authorize = await fetchWorker(new Request(authorizeUrl));
-  assert.equal(authorize.status, 302, await authorize.clone().text());
-
-  // The redirect to /login is unaffected by JARM; only the final authorization response is
-  // signed, so the shared completeLogin() helper drives it exactly like the other tests.
-  const callback = await completeLogin(fetchWorker, jarm.issuer, authorize.headers.get("location"));
-  assert.deepEqual([...callback.searchParams.keys()], ["response"]);
-  const payload = decodeJarmPayload(callback.searchParams.get("response"));
-  assert.equal(payload.iss, jarm.issuer);
-  assert.equal(payload.aud, config.client_id);
-  assert.equal(payload.state, "jarm-state");
-  assert.ok(payload.code);
-
-  const tokenResponse = await fetchWorker(new Request(`${jarm.issuer}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code: payload.code, redirect_uri: config.redirect_url, client_id: config.client_id, client_secret: config.client_secret, code_verifier: verifier }) }));
-  assert.equal(tokenResponse.status, 200, await tokenResponse.clone().text());
-  assert.ok((await tokenResponse.json()).access_token);
 });
 
 async function requestDeviceAuthorization(fetchWorker, issuer, overrides = {}) {
@@ -438,4 +307,122 @@ test("device: approving the verification UI lets the polling client redeem token
   // RFC 8628 §3.5: single use. A second poll for the same device_code must fail.
   const replay = await fetchWorker(new Request(`${device.issuer}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code, client_id: config.client_id, client_secret: config.client_secret }) }));
   assert.equal(replay.status, 400);
+});
+
+/** A syntactically valid but never-trusted ID-JAG-shaped assertion, for the redemption test below. */
+function fakeIdJagAssertion(issuer) {
+  const header = base64Url(JSON.stringify({ alg: "RS256", typ: "oauth-id-jag+jwt", kid: "fake" }));
+  const payload = base64Url(JSON.stringify({ iss: issuer, aud: idJag.issuer, sub: "someone", exp: Math.floor(Date.now() / 1000) + 300, iat: Math.floor(Date.now() / 1000) }));
+  return `${header}.${payload}.${base64Url("not-a-real-signature")}`;
+}
+
+test("id-jag: discovery advertises the identity-chaining metadata and both grants only when enabled", async () => {
+  const metadata = await (await (await idJag.client()).fetch(new Request(`${idJag.issuer}/.well-known/openid-configuration`))).json();
+  assert.ok(metadata.grant_types_supported.includes("urn:ietf:params:oauth:grant-type:token-exchange"));
+  assert.ok(metadata.grant_types_supported.includes("urn:ietf:params:oauth:grant-type:jwt-bearer"));
+  assert.deepEqual(metadata.identity_chaining_requested_token_types_supported, ["urn:ietf:params:oauth:token-type:id-jag"]);
+  assert.deepEqual(metadata.authorization_grant_profiles_supported, ["urn:ietf:params:oauth:grant-profile:id-jag"]);
+
+  const { fetch: plainFetch } = await device.client();
+  const plainMetadata = await (await plainFetch(new Request(`${device.issuer}/.well-known/openid-configuration`))).json();
+  assert.equal("identity_chaining_requested_token_types_supported" in plainMetadata, false);
+  assert.ok(!plainMetadata.grant_types_supported.includes("urn:ietf:params:oauth:grant-type:jwt-bearer"));
+});
+
+test("id-jag: issuance is registered on the client but fails safe with an empty allow list", async () => {
+  const { fetch: fetchWorker } = await idJag.client();
+  const tokens = await issueAccessToken(fetchWorker, idJag.issuer);
+  assert.ok(tokens.id_token, "the openid-scoped flow must issue an ID Token to use as the subject_token");
+
+  const response = await fetchWorker(new Request(`${idJag.issuer}/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+      requested_token_type: "urn:ietf:params:oauth:token-type:id-jag",
+      subject_token: tokens.id_token,
+      subject_token_type: "urn:ietf:params:oauth:token-type:id_token",
+      audience: "https://resource-as.example",
+      client_id: config.client_id,
+      client_secret: config.client_secret,
+    }),
+  }));
+  assert.equal(response.status, 400, await response.clone().text());
+  // allowedAudiences is empty by default (fail safe, see docs/experimental.md), so the
+  // request is rejected on the audience check rather than on client authorization — proof
+  // that the token-exchange grant was actually registered on the client (clientGrantTypes).
+  assert.equal((await response.json()).error, "invalid_target");
+});
+
+test("id-jag: redemption is registered on the client but fails safe with no trusted identity provider", async () => {
+  const { fetch: fetchWorker } = await idJag.client();
+  const response = await fetchWorker(new Request(`${idJag.issuer}/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion: fakeIdJagAssertion("https://untrusted-idp.example"),
+      client_id: config.client_id,
+      client_secret: config.client_secret,
+    }),
+  }));
+  assert.equal(response.status, 400, await response.clone().text());
+  // trustedIdentityProviders is empty by default (fail safe), so the request is rejected as
+  // an untrusted assertion rather than on client authorization — proof that the jwt-bearer
+  // grant was actually registered on the client (clientGrantTypes).
+  assert.equal((await response.json()).error, "invalid_grant");
+});
+
+/** The named Set-Cookie value among possibly several on one response (fetch's getSetCookie()). */
+function namedCookie(response, name) {
+  const cookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [response.headers.get("set-cookie") ?? ""];
+  return (cookies.find((cookie) => cookie.startsWith(`${name}=`)) ?? "").split(";")[0];
+}
+
+async function wagAssertion(audience, claims = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64Url(JSON.stringify({ alg: "RS256", typ: "oauth-wag+jwt", kid: "wag-idp" }));
+  const payload = base64Url(JSON.stringify({ iss: WAG_IDP, sub: "agent-1", aud: audience, exp: now + 300, iat: now, jti: webcrypto.randomUUID(), scope: "profile phone", ...claims }));
+  const signature = await webcrypto.subtle.sign("RSASSA-PKCS1-v1_5", wagIdpKeys.privateKey, new TextEncoder().encode(`${header}.${payload}`));
+  return `${header}.${payload}.${base64Url(new Uint8Array(signature))}`;
+}
+
+function redeemWag(fetchWorker, issuer, fields) {
+  return fetchWorker(new Request(`${issuer}/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", resource: "https://api.example", ...fields }),
+  }));
+}
+
+test("wag-draft-02: discovery advertises the WAG grant profile and the jwt-bearer grant only when enabled", async () => {
+  const metadata = await (await (await wag.client()).fetch(new Request(`${wag.issuer}/.well-known/openid-configuration`))).json();
+  assert.ok(metadata.grant_types_supported.includes("urn:ietf:params:oauth:grant-type:jwt-bearer"));
+  assert.deepEqual(metadata.authorization_grant_profiles_supported, ["urn:ietf:params:oauth:grant-profile:wag"]);
+
+  const { fetch: plainFetch } = await device.client();
+  const plainMetadata = await (await plainFetch(new Request(`${device.issuer}/.well-known/openid-configuration`))).json();
+  assert.equal("authorization_grant_profiles_supported" in plainMetadata, false);
+});
+
+test("wag-draft-02: fails safe with no registered Workload Identity Provider", async () => {
+  const { fetch: fetchWorker } = await wag.client();
+  // No client credentials: the draft forbids registering a client per Agent (§5).
+  const response = await redeemWag(fetchWorker, wag.issuer, { assertion: await wagAssertion(wag.issuer), scope: "profile" });
+  assert.equal(response.status, 400, await response.clone().text());
+  assert.equal((await response.json()).error, "invalid_grant");
+});
+
+test("wag-draft-02: a registered provider's Agent gets a token, within the publisher's scopes even where the policy grants more", async () => {
+  const { fetch: fetchWorker } = await wagTrusted.client();
+  const issued = await redeemWag(fetchWorker, wagTrusted.issuer, { assertion: await wagAssertion(wagTrusted.issuer), scope: "profile" });
+  assert.equal(issued.status, 200, await issued.clone().text());
+  const body = await issued.json();
+  assert.ok(body.access_token);
+  assert.equal(body.scope, "profile");
+
+  // `phone` is permitted by the registration's policy and asserted, but not selected in the portal.
+  const widened = await redeemWag(fetchWorker, wagTrusted.issuer, { assertion: await wagAssertion(wagTrusted.issuer), scope: "profile phone" });
+  assert.equal(widened.status, 400, await widened.clone().text());
+  assert.equal((await widened.json()).error, "invalid_scope");
 });
