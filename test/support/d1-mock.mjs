@@ -123,7 +123,8 @@ export async function passwordRow(username, password, claims) {
   };
 }
 
-export async function signingEnvironment(issuer, opId, config, DB, experimental = {}) {
+/** `optIn`: the experimental and extension selections together, as scripts/deploy-op.mjs passes them. */
+export async function signingEnvironment(issuer, opId, config, DB, optIn = {}) {
   const keyPair = await webcrypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
   const privateJwk = await webcrypto.subtle.exportKey("jwk", keyPair.privateKey);
   return {
@@ -139,7 +140,7 @@ export async function signingEnvironment(issuer, opId, config, DB, experimental 
       clientType: config.client_type,
       offlineAccessAllowed: config.scopes.includes("offline_access"),
       scope: config.scopes,
-      grantTypes: clientGrantTypes(config.features, experimental, config.client_type),
+      grantTypes: clientGrantTypes(config.features, optIn, config.client_type),
       tokenEndpointAuthMethods: config.client_type === "public" ? ["none"] : ["client_secret_post"],
     }),
   };

@@ -4,7 +4,10 @@ import {
   EXPERIMENTAL_FEATURES,
   EXTENSION_FEATURES,
   OPTIONAL_FEATURES,
+  OPT_IN_GROUPS,
   choiceItems,
+  findOptInFeature,
+  optInFeatures,
 } from "../shared/catalog";
 import type { CsvEntry } from "../shared/csv";
 import {
@@ -135,6 +138,71 @@ export function initialFormState(): FormState {
   };
 }
 
+/**
+ * Keeps the form from holding a feature without the features it requires (the catalog's
+ * `requires`), the same way refresh tokens and `offline_access` are coupled: the Worker
+ * rejects the combination, so the form must not be able to produce it.
+ *
+ * Turning a feature on turns its requirements on with it, transitively; turning a feature
+ * off turns off whatever requires it. Both loops run to a fixed point, so a chain of
+ * requirements settles in one dispatch.
+ */
+function withOptIn(state: FormState, group: OptInGroup, id: string, enabled: boolean): FormState {
+  const current = state.optIn[group][id];
+  if (!current || current.enabled === enabled) return state;
+  return { ...state, optIn: { ...state.optIn, [group]: { ...state.optIn[group], [id]: { ...current, enabled } } } };
+}
+
+function enableWithRequirements(state: FormState, requires: readonly string[] | undefined): FormState {
+  let next = state;
+  for (const id of requires ?? []) {
+    if ((FEATURE_NAMES as readonly string[]).includes(id)) {
+      if (next.features[id as FeatureName]) continue;
+      next = enableWithRequirements(
+        { ...next, features: { ...next.features, [id]: true } },
+        choiceItems("feature").find((item) => item.id === id)?.requires,
+      );
+      continue;
+    }
+    const found = findOptInFeature(id);
+    if (!found || next.optIn[found.group][id]?.enabled) continue;
+    next = enableWithRequirements(withOptIn(next, found.group, id, true), found.feature.requires);
+  }
+  return next;
+}
+
+function requirementMissing(state: FormState, requires: readonly string[] | undefined): boolean {
+  return (requires ?? []).some((id) =>
+    (FEATURE_NAMES as readonly string[]).includes(id)
+      ? state.features[id as FeatureName] !== true
+      : !OPT_IN_GROUPS.some((group) => state.optIn[group][id]?.enabled),
+  );
+}
+
+function disableDependents(state: FormState): FormState {
+  let next = state;
+  for (let changed = true; changed; ) {
+    changed = false;
+    // Standard features can depend on each other too (hybrid-flow on implicit-flow).
+    for (const item of choiceItems("feature")) {
+      if (next.features[item.id as FeatureName] && requirementMissing(next, item.requires)) {
+        next = { ...next, features: { ...next.features, [item.id]: false } };
+        changed = true;
+      }
+    }
+    for (const group of OPT_IN_GROUPS) {
+      for (const feature of optInFeatures(group)) {
+        if (!next.optIn[group][feature.id]?.enabled) continue;
+        if (requirementMissing(next, feature.requires)) {
+          next = withOptIn(next, group, feature.id, false);
+          changed = true;
+        }
+      }
+    }
+  }
+  return next;
+}
+
 export type FormAction =
   | { type: "set-name"; value: string }
   | { type: "set-redirect-url"; value: string }
@@ -172,17 +240,16 @@ export function formReducer(state: FormState, action: FormAction): FormState {
       // combination, so the form must not be able to hold it.
       const scopes =
         action.id === "refresh-token" && !action.value ? { ...state.scopes, offline_access: false } : state.scopes;
-      return { ...state, features, scopes };
+      // Turning a feature on brings what it requires; turning one off takes whatever requires
+      // it along, standard and opt-in alike.
+      return action.value
+        ? enableWithRequirements({ ...state, features, scopes }, choiceItems("feature").find((item) => item.id === action.id)?.requires)
+        : disableDependents({ ...state, features, scopes });
     }
     case "toggle-opt-in": {
-      const group = state.optIn[action.group];
-      return {
-        ...state,
-        optIn: {
-          ...state.optIn,
-          [action.group]: { ...group, [action.id]: { ...group[action.id], enabled: action.value } },
-        },
-      };
+      const toggled = withOptIn(state, action.group, action.id, action.value);
+      if (!action.value) return disableDependents(toggled);
+      return enableWithRequirements(toggled, optInFeatures(action.group).find((feature) => feature.id === action.id)?.requires);
     }
     case "toggle-opt-in-option": {
       const group = state.optIn[action.group];

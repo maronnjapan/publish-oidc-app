@@ -3,39 +3,6 @@
   "note": "@maronn-openid-connect/experimental の機能カタログ。ポータルUI・生成スクリプト・追従チェックが共通で参照する単一の情報源です。status が supported の機能だけがポータルUIに表示され、CLIの --enable へ渡されます。summary は作成画面にそのまま出る説明文、links は任意の参考リンク（外部URLなら url、このリポジトリ内のMarkdownなら doc）です。scripts/check-package-updates.mjs が新しいsubpath exportを見つけると status: detected として追記します（配線手順は docs/experimental.md、説明とリンクの書き方は docs/choices.md）。",
   "features": [
     {
-      "id": "par",
-      "status": "supported",
-      "subpath": "@maronn-openid-connect/experimental/par",
-      "label": "PAR（Pushed Authorization Requests）",
-      "spec": "RFC 9126",
-      "summary": "認可リクエストをバックチャネルで事前POSTし、返却された request_uri を /authorize に渡します。パラメータがブラウザのURLに載らず、改ざんもできません。",
-      "links": [
-        {
-          "label": "RFC 9126",
-          "url": "https://datatracker.ietf.org/doc/html/rfc9126"
-        },
-        {
-          "label": "このリポジトリでの実装メモ",
-          "doc": "docs/experimental.md"
-        }
-      ],
-      "endpoints": [
-        "POST /par"
-      ],
-      "discovery": [
-        "pushed_authorization_request_endpoint",
-        "require_pushed_authorization_requests"
-      ],
-      "options": [
-        {
-          "id": "required",
-          "label": "PARを必須にする",
-          "default": false,
-          "hint": "有効にすると request_uri のない /authorize を拒否します（require_pushed_authorization_requests=true）。"
-        }
-      ]
-    },
-    {
       "id": "token-exchange",
       "status": "supported",
       "subpath": "@maronn-openid-connect/experimental/token-exchange",
@@ -57,30 +24,6 @@
       ],
       "discovery": [
         "grant_types_supported"
-      ],
-      "options": []
-    },
-    {
-      "id": "jarm",
-      "status": "supported",
-      "subpath": "@maronn-openid-connect/experimental/jarm",
-      "label": "JARM（JWT Secured Authorization Response Mode）",
-      "spec": "JARM",
-      "summary": "response_mode=query.jwt（または jwt）を指定したリクエストに限り、認可レスポンス（code / state / エラー）を平文のクエリパラメータではなく署名付きJWT1個にまとめて返します。",
-      "links": [
-        {
-          "label": "JARM (OpenID Foundation FAPI WG)",
-          "url": "https://openid.net/specs/oauth-v2-jarm-final.html"
-        },
-        {
-          "label": "このリポジトリでの実装メモ",
-          "doc": "docs/experimental.md"
-        }
-      ],
-      "endpoints": [],
-      "discovery": [
-        "response_modes_supported",
-        "authorization_signing_alg_values_supported"
       ],
       "options": []
     },
@@ -135,111 +78,6 @@
         "grant_types_supported",
         "identity_chaining_requested_token_types_supported",
         "authorization_grant_profiles_supported"
-      ],
-      "options": []
-    },
-    {
-      "id": "ciba",
-      "status": "supported",
-      "subpath": "@maronn-openid-connect/experimental/ciba",
-      "label": "CIBA（Client-Initiated Backchannel Authentication）",
-      "spec": "CIBA Core 1.0",
-      "summary": "ブラウザ操作ができない消費デバイス（コールセンター端末・キオスク端末等）向けに、login_hintで名指しした利用者の別ブラウザでの承認を待つ認可方式を追加します（pollモードのみ）。",
-      "links": [
-        {
-          "label": "CIBA Core 1.0",
-          "url": "https://openid.net/specs/openid-client-initiated-backchannel-authentication-core-1_0.html"
-        },
-        {
-          "label": "このリポジトリでの実装メモ",
-          "doc": "docs/experimental.md"
-        }
-      ],
-      "endpoints": [
-        "POST /backchannel_authentication",
-        "GET /ciba",
-        "POST /ciba/login",
-        "POST /ciba/approve"
-      ],
-      "discovery": [
-        "backchannel_authentication_endpoint",
-        "backchannel_token_delivery_modes_supported",
-        "grant_types_supported"
-      ],
-      "options": []
-    },
-    {
-      "id": "jwt-introspection-response",
-      "status": "supported",
-      "subpath": "@maronn-openid-connect/experimental/jwt-introspection-response",
-      "label": "JWT Introspection Response",
-      "spec": "RFC 9701",
-      "summary": "POST /introspect の応答を、Acceptヘッダでapplication/token-introspection+jwtを指定した呼び出し元にだけ署名付きJWT（RS256）として返せるようにします。指定しない呼び出しは今まで通りJSONのままです。",
-      "links": [
-        {
-          "label": "RFC 9701",
-          "url": "https://datatracker.ietf.org/doc/html/rfc9701"
-        },
-        {
-          "label": "このリポジトリでの実装メモ",
-          "doc": "docs/experimental.md"
-        }
-      ],
-      "endpoints": [],
-      "discovery": [
-        "introspection_signing_alg_values_supported"
-      ],
-      "options": []
-    },
-    {
-      "id": "rp-initiated-logout",
-      "status": "supported",
-      "subpath": "@maronn-openid-connect/experimental/rp-initiated-logout",
-      "label": "RP-Initiated Logout",
-      "spec": "OIDC RP-Initiated Logout 1.0",
-      "summary": "RPが /logout へ利用者を送ると、確認画面を経てOPのセッションを終了します。確認なしのログアウトはCSRF対策として行いません。",
-      "links": [
-        {
-          "label": "OIDC RP-Initiated Logout 1.0",
-          "url": "https://openid.net/specs/openid-connect-rpinitiated-1_0.html"
-        },
-        {
-          "label": "このリポジトリでの実装メモ",
-          "doc": "docs/experimental.md"
-        }
-      ],
-      "endpoints": [
-        "GET /logout",
-        "POST /logout",
-        "POST /logout/approve"
-      ],
-      "discovery": [
-        "end_session_endpoint"
-      ],
-      "options": []
-    },
-    {
-      "id": "dynamic-client-registration",
-      "status": "supported",
-      "subpath": "@maronn-openid-connect/experimental/dynamic-client-registration",
-      "label": "Dynamic Client Registration",
-      "spec": "RFC 7591",
-      "summary": "POST /register にクライアントのメタデータをJSONで送ると、client_id（機密クライアントなら client_secret も）が発行され、すぐに /authorize と /token で使えます。登録は認証なしで受け付け、1つのOPあたり100件までに制限されます。登録済みクライアントは共有D1に保存されます。",
-      "links": [
-        {
-          "label": "RFC 7591",
-          "url": "https://datatracker.ietf.org/doc/html/rfc7591"
-        },
-        {
-          "label": "このリポジトリでの実装メモ",
-          "doc": "docs/experimental.md"
-        }
-      ],
-      "endpoints": [
-        "POST /register"
-      ],
-      "discovery": [
-        "registration_endpoint"
       ],
       "options": []
     },

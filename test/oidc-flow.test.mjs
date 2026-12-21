@@ -60,6 +60,14 @@ test("generated OP completes authorization-code login through shared D1", async 
   assert.match(loggedIn.headers.get("set-cookie"), /session_id=/);
 
   const consentUrl = new URL(loggedIn.headers.get("location"), issuer);
+  // The pages a browser renders are the ones that must not be framed. The generated endpoints
+  // return a Response of their own, so the entrypoint has to add the headers after the handler.
+  const consentPage = await fetchWorker(new Request(consentUrl));
+  assert.equal(consentPage.status, 200);
+  assert.match(consentPage.headers.get("content-type") ?? "", /text\/html/);
+  assert.equal(consentPage.headers.get("x-frame-options"), "DENY");
+  assert.equal(consentPage.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(consentPage.headers.get("referrer-policy"), "no-referrer");
   const consentBody = new URLSearchParams({ ...transactionFields(consentUrl), csrf_token: csrfToken, action: "approve" });
   const consent = await fetchWorker(new Request(consentUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: consentBody }));
   assert.equal(consent.status, 302, await consent.clone().text());

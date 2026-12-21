@@ -300,13 +300,14 @@ test("opt-in selections are validated against their catalogs and reach the deplo
   const env = environment();
   await withDispatch(204, async () => {
     const response = await app.fetch(
-      createRequest(createBody("public", { experimental: { par: { required: true } } })),
+      createRequest(createBody("public", { extension: { par: { required: true } }, experimental: { "token-exchange": {} } })),
       env,
     );
     assert.equal(response.status, 202);
   });
   const config = JSON.parse(env.DB.rows("SELECT config_json FROM registry_requests")[0].config_json);
-  assert.deepEqual(config.experimental, { par: { required: true } });
+  assert.deepEqual(config.extension, { par: { required: true } });
+  assert.deepEqual(config.experimental, { "token-exchange": {} });
   assert.deepEqual(config.optional, {});
 });
 
@@ -325,7 +326,8 @@ test("an extension selection carries its client ID to the deployment config, and
     [{ extension: { "google-login": { clientId: "not-a-client-id" } } }, /does not look like a valid/],
     [{ extension: { "google-login": { clientId: 7 } } }, /must be a string/],
     [{ extension: { "google-login": { clientId, requireVerifiedEmail: "yes" } } }, /must be true or false/],
-    [{ extension: { par: {} } }, /extension feature "par"/],
+    [{ extension: { "token-exchange": {} } }, /extension feature "token-exchange"/],
+    [{ extension: { "backchannel-logout": { logoutUri: "http://rp.example.com/logout" }, "rp-initiated-logout": {} } }, /does not look like a valid/],
     [{ optional: { "google-login": { clientId } } }, /optional feature "google-login"/],
   ];
   for (const [overrides, expected] of cases) {
@@ -335,14 +337,38 @@ test("an extension selection carries its client ID to the deployment config, and
   }
 });
 
+test("a feature is refused without the features it requires", async () => {
+  const logoutUri = "https://rp.example.com/logout";
+  const cases = [
+    [{ extension: { "session-management": {} } }, /feature "session-management" requires the rp-initiated-logout feature/],
+    [{ extension: { "backchannel-logout": { logoutUri } } }, /feature "backchannel-logout" requires the rp-initiated-logout feature/],
+    [{ extension: { "frontchannel-logout": { logoutUri } } }, /feature "frontchannel-logout" requires the rp-initiated-logout feature/],
+    [{ features: { ...features, "implicit-flow": false, "hybrid-flow": true } }, /feature "hybrid-flow" requires the implicit-flow feature/],
+    // A requirement can be a standard feature that was switched off.
+    [{ extension: { "jwt-introspection-response": {} }, features: { ...features, introspection: false } }, /feature "jwt-introspection-response" requires the introspection feature/],
+  ];
+  for (const [overrides, expected] of cases) {
+    const response = await app.fetch(createRequest(createBody("public", overrides)), environment());
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).message, expected);
+  }
+  const env = environment();
+  await withDispatch(204, async () => {
+    const response = await app.fetch(createRequest(createBody("public", { extension: { "backchannel-logout": { logoutUri }, "rp-initiated-logout": {} } })), env);
+    assert.equal(response.status, 202);
+  });
+});
+
 test("an id may not cross between the optional and experimental groups", async () => {
   const cases = [
     [{ optional: { par: {} } }, /optional feature "par"/],
     // Promoted to default behavior in cli 0.11.0: a stale portal must not ask for it.
     [{ optional: { "transaction-binding": {} } }, /optional feature "transaction-binding"/],
     [{ experimental: { "transaction-binding": {} } }, /experimental feature "transaction-binding"/],
-    [{ experimental: { par: { nope: true } } }, /experimental option "par\.nope"/],
-    [{ experimental: { par: { required: "yes" } } }, /must be true or false/],
+    // Moved from the experimental package to the extension group in cli 0.21.
+    [{ experimental: { par: {} } }, /experimental feature "par"/],
+    [{ extension: { par: { nope: true } } }, /extension option "par\.nope"/],
+    [{ extension: { par: { required: "yes" } } }, /must be true or false/],
     [{ experimental: [] }, /experimental must be an object/],
   ];
   for (const [overrides, expected] of cases) {

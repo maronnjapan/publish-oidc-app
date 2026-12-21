@@ -112,7 +112,7 @@ function googleCallback(flow, issuer, credential, { cookie = `g_csrf_token=${CSR
 test("the catalog only advertises extension features the CLI and the generator both know", async () => {
   const catalog = await readExtensionCatalog();
   const supported = supportedFeatures(catalog);
-  assert.deepEqual(supported.map((feature) => feature.id).sort(), ["dpop", "google-login"]);
+  assert.deepEqual(supported.map((feature) => feature.id).sort(), ["backchannel-logout", "ciba", "dpop", "dynamic-client-registration", "frontchannel-logout", "google-login", "jarm", "jwt-introspection-response", "mtls", "par", "rp-initiated-logout", "session-management"]);
   const cliFeatures = await readFile("node_modules/@maronn-openid-connect/cli/dist/registry.js", "utf8");
   const rootPackage = JSON.parse(await readFile("package.json", "utf8"));
   for (const feature of supported) {
@@ -134,7 +134,9 @@ test("extension selections are validated against the catalog, text options inclu
   assert.throws(() => parseExtensionSelection({ "google-login": { clientId: "not-a-client-id" } }, catalog), /does not look like a valid/);
   assert.throws(() => parseExtensionSelection({ "google-login": { clientId: 5 } }, catalog), /must be a string/);
   assert.throws(() => parseExtensionSelection({ "google-login": { clientId: GOOGLE_CLIENT_ID, requireVerifiedEmail: "yes" } }, catalog), /must be true or false/);
-  assert.throws(() => parseExtensionSelection({ par: {} }, catalog), /extension feature "par" is not supported/);
+  assert.deepEqual(parseExtensionSelection({ par: {} }, catalog), { par: { required: false } });
+  assert.throws(() => parseExtensionSelection({ "backchannel-logout": { logoutUri: "http://rp.example.com/logout" } }, catalog), /does not look like a valid/);
+  assert.throws(() => parseExtensionSelection({ "token-exchange": {} }, catalog), /extension feature "token-exchange" is not supported/);
 });
 
 test("an OP without the extension has no Google button and no callback", async () => {

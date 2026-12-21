@@ -187,14 +187,42 @@ test("a clean CSV replaces the account rows and clears the previous errors", () 
 test("opt-in options are only selectable through their feature", () => {
   const enabled = reduce(
     state.initialFormState(),
-    { type: "toggle-opt-in", group: "experimental", id: "par", value: true },
-    { type: "toggle-opt-in-option", group: "experimental", id: "par", option: "required", value: true },
+    { type: "toggle-opt-in", group: "extension", id: "par", value: true },
+    { type: "toggle-opt-in-option", group: "extension", id: "par", option: "required", value: true },
   );
-  assert.deepEqual(state.selectedOptIn(enabled, "experimental"), { par: { required: true } });
+  assert.deepEqual(state.selectedOptIn(enabled, "extension"), { par: { required: true } });
 
   // Turning the feature back off drops it from the request entirely, options and all.
-  const disabled = state.formReducer(enabled, { type: "toggle-opt-in", group: "experimental", id: "par", value: false });
-  assert.deepEqual(state.selectedOptIn(disabled, "experimental"), {});
+  const disabled = state.formReducer(enabled, { type: "toggle-opt-in", group: "extension", id: "par", value: false });
+  assert.deepEqual(state.selectedOptIn(disabled, "extension"), {});
+});
+
+test("a feature that requires another one switches it on, and goes off with it", () => {
+  // The CLI refuses backchannel-logout / session-management without rp-initiated-logout.
+  const on = reduce(state.initialFormState(), { type: "toggle-opt-in", group: "extension", id: "session-management", value: true });
+  assert.deepEqual(Object.keys(state.selectedOptIn(on, "extension")).sort(), ["rp-initiated-logout", "session-management"]);
+  assert.equal(shared.parseCreateApp(state.toRequestBody({ ...filledState(), optIn: on.optIn })).ok, true);
+
+  // Turning the dependent off leaves what it required alone: that was a choice of its own.
+  const dependentOff = state.formReducer(on, { type: "toggle-opt-in", group: "extension", id: "session-management", value: false });
+  assert.deepEqual(Object.keys(state.selectedOptIn(dependentOff, "extension")), ["rp-initiated-logout"]);
+
+  // Turning the requirement off takes every feature that needs it along.
+  const requirementOff = state.formReducer(on, { type: "toggle-opt-in", group: "extension", id: "rp-initiated-logout", value: false });
+  assert.deepEqual(state.selectedOptIn(requirementOff, "extension"), {});
+
+  // A requirement can be a standard feature too: jwt-introspection-response needs introspection.
+  const withoutIntrospection = reduce(state.initialFormState(), { type: "toggle-feature", id: "introspection", value: false });
+  const jwt = state.formReducer(withoutIntrospection, { type: "toggle-opt-in", group: "extension", id: "jwt-introspection-response", value: true });
+  assert.equal(jwt.features.introspection, true);
+  const introspectionOff = state.formReducer(jwt, { type: "toggle-feature", id: "introspection", value: false });
+  assert.deepEqual(state.selectedOptIn(introspectionOff, "extension"), {});
+
+  // Standard features are coupled the same way: hybrid-flow cannot be generated without implicit-flow.
+  const implicitOff = reduce(state.initialFormState(), { type: "toggle-feature", id: "implicit-flow", value: false });
+  assert.equal(implicitOff.features["hybrid-flow"], false);
+  const hybridOn = state.formReducer(implicitOff, { type: "toggle-feature", id: "hybrid-flow", value: true });
+  assert.equal(hybridOn.features["implicit-flow"], true);
 });
 
 test("the request body the form builds is one the Worker accepts", () => {
@@ -292,7 +320,7 @@ test("an invalid form is not sent, and the fields are asked to show why", async 
 });
 
 test("a creation polls until the OP is deployed and then shows the credentials once", async () => {
-  const ready = reduce(filledState(), { type: "toggle-opt-in", group: "experimental", id: "par", value: true });
+  const ready = reduce(filledState(), { type: "toggle-opt-in", group: "experimental", id: "device-authorization-grant", value: true });
   const target = recorder(ready);
   const statuses = ["pending", "generating", "deployed"];
   await submit.createOp({
@@ -318,7 +346,7 @@ test("a creation polls until the OP is deployed and then shows the credentials o
   assert.equal(submission.url, "https://maronn-op-abc123defg.example.workers.dev");
   assert.deepEqual(submission.credentials, { clientId: "client_x", clientSecret: "secret_y" });
   assert.deepEqual(submission.enabled.experimental, [
-    { label: "PAR（Pushed Authorization Requests）", endpoints: "POST /par" },
+    { label: "Device Authorization Grant", endpoints: "POST /device_authorization / GET,POST /device / POST /device/login / POST /device/approve" },
   ]);
   assert.match(target.messages().join("\n"), /現在: generating/);
 });

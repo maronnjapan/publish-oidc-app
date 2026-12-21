@@ -123,6 +123,11 @@ test("the extension section is folded away, asks for the client ID, and does not
   const start = html.indexOf('<details class="optional extension">');
   const section = html.slice(start, html.indexOf("</details>", start));
   assert.doesNotMatch(section, /他の機能より適切に動作しない/);
+  // A feature the CLI cannot generate on its own says what it needs, by label.
+  for (const feature of catalog.EXTENSION_FEATURES.filter((item) => item.requires?.length)) {
+    for (const id of feature.requires) assert.ok(section.includes(`「${catalog.featureLabel(id)}」が必要です`), `${feature.id} does not name ${id}`);
+  }
+  assert.equal(catalog.featureLabel("introspection") === "introspection", false, "a standard feature is named by its label too");
   // The optional section keeps its own framing: the extension must not have replaced it.
   if (catalog.OPTIONAL_FEATURES.length > 0) assert.match(html, /<details class="optional">/);
 });

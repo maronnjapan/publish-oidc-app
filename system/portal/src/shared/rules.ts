@@ -84,6 +84,28 @@ export function isValidPassword(value: string): boolean {
 }
 
 /**
+ * A feature whose catalog entry lists `requires` cannot be generated without those features
+ * (the CLI refuses `--enable backchannel-logout` without rp-initiated-logout, for one). A
+ * requirement is met by a standard feature that is on or by an opt-in feature that is
+ * selected, whatever its group. `selected` is every feature that is on, standard ones
+ * included (hybrid-flow requires implicit-flow). Returns the first unmet one of each. The
+ * form never holds such a selection (the reducer couples the toggles); the Worker rejects it.
+ */
+export function unmetRequirements(
+  selected: readonly { id: string; requires?: readonly string[] }[],
+  features: Partial<Record<FeatureName, boolean>>,
+): { id: string; missing: string }[] {
+  const enabled = new Set<string>([
+    ...FEATURE_NAMES.filter((name) => features[name] === true),
+    ...selected.map((feature) => feature.id),
+  ]);
+  return selected.flatMap((feature) => {
+    const missing = (feature.requires ?? []).find((id) => !enabled.has(id));
+    return missing === undefined ? [] : [{ id: feature.id, missing }];
+  });
+}
+
+/**
  * `offline_access` is only meaningful when the OP issues refresh tokens, and the generated
  * OP would advertise a scope it cannot honour. The form disables the checkbox; the Worker
  * rejects the combination outright.

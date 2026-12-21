@@ -46,6 +46,11 @@ export interface CatalogFeature {
   endpoints: string[];
   options?: CatalogOption[];
   links?: ChoiceLink[];
+  /**
+   * Ids of the features this one cannot be generated without: a standard feature
+   * (`FEATURE_NAMES`) or an opt-in feature of any group. The CLI refuses the combination.
+   */
+  requires?: string[];
   /** Shown on the completion screen once the OP exists; `{op_url}` becomes the OP's URL. */
   after_create?: string;
 }
@@ -57,6 +62,8 @@ export interface ChoiceItem {
   summary: string;
   default?: boolean;
   required?: boolean;
+  /** Standard features only: the features this one cannot be generated without. */
+  requires?: string[];
   links?: ChoiceLink[];
 }
 
@@ -84,6 +91,22 @@ export function choiceItems(groupId: string): ChoiceItem[] {
   const group = CHOICE_GROUPS.find((entry) => entry.id === groupId);
   if (!group) throw new Error(`portal-choices.json has no group ${JSON.stringify(groupId)}`);
   return group.items;
+}
+
+export const OPT_IN_GROUPS: OptInGroup[] = ["optional", "experimental", "extension"];
+
+/** Where an opt-in feature id lives. Ids never repeat across the groups (test/package-updates.test.mjs). */
+export function findOptInFeature(id: string): { group: OptInGroup; feature: CatalogFeature } | null {
+  for (const group of OPT_IN_GROUPS) {
+    const feature = optInFeatures(group).find((item) => item.id === id);
+    if (feature) return { group, feature };
+  }
+  return null;
+}
+
+/** A requirement's display name: the opt-in feature's label, or the standard feature's. */
+export function featureLabel(id: string): string {
+  return findOptInFeature(id)?.feature.label ?? choiceItems("feature").find((item) => item.id === id)?.label ?? id;
 }
 
 export function optInFeatures(group: OptInGroup): CatalogFeature[] {

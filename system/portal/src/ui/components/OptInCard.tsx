@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import type { CatalogFeature, OptInGroup } from "../../shared/catalog";
+import { type CatalogFeature, type OptInGroup, featureLabel } from "../../shared/catalog";
 import type { FormAction, FormState } from "../form-state";
 import { FieldError, Hint } from "./Hints";
 import { optInErrorKey, type FormErrors } from "../validation";
@@ -54,6 +54,11 @@ function FeatureToggles({
             ) : (
               <Hint>エンドポイントもDiscoveryメタデータも増えません。</Hint>
             )}
+            {feature.requires && feature.requires.length > 0 ? (
+              <Hint>
+                「{feature.requires.map(featureLabel).join("」「")}」が必要です。有効にすると一緒に有効になり、そちらを無効にするとこの機能も無効になります。
+              </Hint>
+            ) : null}
             {(feature.options ?? []).map((option) =>
               option.type === "text" ? (
                 <div class="feature-option-row" key={option.id}>

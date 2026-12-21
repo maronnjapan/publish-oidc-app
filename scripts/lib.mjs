@@ -67,6 +67,19 @@ export function validateLinks(links, where) {
 }
 
 /**
+ * `requires` names the features (standard or opt-in, any group) without which the CLI refuses
+ * to generate this one: hybrid-flow needs implicit-flow, backchannel-logout needs
+ * rp-initiated-logout. Standard features declare it in portal-choices.json, opt-in features in
+ * their catalog. test/choices.test.mjs holds every declaration to the pinned CLI's own list.
+ */
+export function validateRequires(requires, where) {
+  if (requires === undefined) return;
+  if (!Array.isArray(requires) || requires.some((id) => typeof id !== "string" || !FEATURE_ID_PATTERN.test(id))) {
+    throw new Error(`${where} requires must be an array of feature ids`);
+  }
+}
+
+/**
  * Single source of truth for the one-line summaries and reference links of the choices the
  * portal offers itself: client type, scopes, and the CLI's default feature toggles. The two
  * opt-in catalogs carry their own, in the same `summary` + `links` shape.
@@ -96,6 +109,7 @@ export async function readChoiceCatalog() {
       if (/[\r\n]/.test(item.summary)) throw new Error(`${where} summary must stay on one line`);
       if (item.summary.length > SUMMARY_MAX_LENGTH) throw new Error(`${where} summary must be ${SUMMARY_MAX_LENGTH} characters or fewer`);
       validateLinks(item.links, where);
+      validateRequires(item.requires, where);
     }
   }
   return catalog;
@@ -132,6 +146,7 @@ async function readFeatureCatalog(catalogPath, kind) {
       throw new Error(`${kind} feature ${feature.id} must be status supported or detected`);
     }
     validateLinks(feature.links, `${kind} feature ${feature.id}`);
+    validateRequires(feature.requires, `${kind} feature ${feature.id}`);
     for (const option of feature.options ?? []) {
       validateLinks(option.links, `${kind} option ${feature.id}.${option?.id}`);
       // Options are checkboxes unless they say `type: "text"`, which needs a pattern the

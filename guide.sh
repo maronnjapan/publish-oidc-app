@@ -232,8 +232,8 @@ step6() {
 並びます。文言とリンクは portal-choices.json / optional-features.json /
 experimental-features.json / extension-features.json で設定します（docs/choices.md）。
 
-必要なら「試験的な機能」（@maronn-openid-connect/experimental、PAR / RFC 9126、
-Token Exchange / RFC 8693、JARM、Device Authorization Grant / RFC 8628）も
+必要なら「試験的な機能」（@maronn-openid-connect/experimental、
+Token Exchange / RFC 8693、Device Authorization Grant / RFC 8628 ほか）も
 選べます。APIが安定しておらず他の機能より適切に動かない可能性が高いため、
 動作検証にのみ使ってください。詳細は docs/experimental.md を参照してください。
 
@@ -242,8 +242,10 @@ Token Exchange / RFC 8693、JARM、Device Authorization Grant / RFC 8628）も
 無効ですが、試験的な機能とは違い動作は安定しています。詳細は
 docs/optional-features.md を参照してください。
 
-同じく折りたたまれている「拡張機能」は、外部サービスとの連携です（Googleでログイン）。
-GoogleのOAuthクライアントIDの入力が要り、作成後にGoogle Cloud consoleで
+同じく折りたたまれている「拡張機能」も、CLIが既定で無効にしている安定機能です
+（Googleでログイン、DPoP、mTLS、PAR、JARM、CIBA、動的クライアント登録、
+各種ログアウト、Session Management ほか）。
+「Googleでログイン」はGoogleのOAuthクライアントIDの入力が要り、作成後にGoogle Cloud consoleで
 <OPのURL>/login/google を承認済みのリダイレクトURIへ登録する必要があります。
 手順は作成完了画面にも出ます。詳細は docs/extension-features.md を参照してください。
 

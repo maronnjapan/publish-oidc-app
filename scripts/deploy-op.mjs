@@ -43,23 +43,25 @@ export const CIBA_GRANT_TYPE = "urn:openid:params:grant-type:ciba";
 
 /**
  * The generated OP authorizes a grant against the client's registered grantTypes, so an
- * experimental grant has to be registered alongside the standard ones or every exchange
- * comes back unauthorized_client. id-jag reuses the token-exchange grant for issuance (a
+ * opt-in grant has to be registered alongside the standard ones or every exchange
+ * comes back unauthorized_client. `optIn` is the experimental and extension selections
+ * together (feature ids never repeat across the groups): ciba moved from one to the other
+ * in cli 0.21, and which group a grant's feature sits in does not matter here. id-jag reuses the token-exchange grant for issuance (a
  * dedicated requested_token_type on the same URN) and adds jwt-bearer for redemption, so a
  * Set dedupes it against a separately-selected token-exchange feature. The same goes for the
  * standard client-credentials feature (cli 0.17): it is a grant of its own.
  */
-export function clientGrantTypes(features, experimental = {}, clientType = "confidential") {
+export function clientGrantTypes(features, optIn = {}, clientType = "confidential") {
   const grantTypes = new Set(["authorization_code"]);
   if (features["refresh-token"]) grantTypes.add("refresh_token");
   // RFC 6749 §4.4: the grant authenticates the client itself, so the generated OP refuses it
   // for a public client whatever is registered; registering it only where it can work keeps
   // the client's metadata honest.
   if (features["client-credentials"] && clientType === "confidential") grantTypes.add("client_credentials");
-  if (experimental["token-exchange"]) grantTypes.add(TOKEN_EXCHANGE_GRANT_TYPE);
-  if (experimental["device-authorization-grant"]) grantTypes.add(DEVICE_CODE_GRANT_TYPE);
-  if (experimental["ciba"]) grantTypes.add(CIBA_GRANT_TYPE);
-  if (experimental["id-jag"]) {
+  if (optIn["token-exchange"]) grantTypes.add(TOKEN_EXCHANGE_GRANT_TYPE);
+  if (optIn["device-authorization-grant"]) grantTypes.add(DEVICE_CODE_GRANT_TYPE);
+  if (optIn["ciba"]) grantTypes.add(CIBA_GRANT_TYPE);
+  if (optIn["id-jag"]) {
     grantTypes.add(TOKEN_EXCHANGE_GRANT_TYPE);
     grantTypes.add(JWT_BEARER_GRANT_TYPE);
   }
@@ -95,7 +97,7 @@ export async function deployOp(opId) {
     // treats a client without one as unrestricted, but client_credentials grants only what
     // is registered, so without this the grant could never carry a scope.
     scope: config.scopes,
-    grantTypes: clientGrantTypes(config.features, generated.experimental, config.client_type),
+    grantTypes: clientGrantTypes(config.features, { ...generated.experimental, ...generated.extension }, config.client_type),
     tokenEndpointAuthMethods: config.client_type === "public" ? ["none"] : ["client_secret_post"],
   };
   await uploadWorker(infra, token, opId, code, [

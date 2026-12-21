@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
-import type { ClientInfo, SigningKey, SigningKeyProvider, TokenClientInfo } from '@maronn-openid-connect/core';
+// Since cli 0.21 the CLI generates core itself (oidc-provider/core/), so the types come from
+// the generated tree: they are the ones applyOidc() is actually compiled against.
+import type { ClientInfo, SigningKey, SigningKeyProvider, TokenClientInfo } from './oidc-provider/core/index.js';
 import { applyOidc } from './oidc-provider/apply.js';
-import { createD1CibaAuthenticationRequestStore, createD1CibaLoginTransactionStore, createD1DeviceAuthorizationStore, createD1DynamicClientStore, createD1ParStore, createD1ProviderStores } from './oidc-provider/persistence.js';
+import { createD1CibaAuthenticationRequestStore, createD1CibaLoginTransactionStore, createD1DeviceAuthorizationStore, createD1ProviderStores } from './oidc-provider/persistence.js';
 
 interface Env {
   DB: D1Database;
@@ -18,7 +20,7 @@ type SigningJwk = JsonWebKey & { kid: string; n: string; e: string };
 /**
  * Enabled @maronn-openid-connect/experimental features, keyed by feature id (see
  * experimental-features.json). Written by scripts/generate-op.mjs at generation time
- * rather than read from a Worker variable: options such as PAR's `required` are security
+ * rather than read from a Worker variable: options of these opt-in groups are security
  * decisions, and a mutable binding could silently downgrade a deployed OP.
  */
 const EXPERIMENTAL_FEATURES: Record<string, Record<string, unknown>> = {};
@@ -67,24 +69,26 @@ function createWorkerApp(env: Env): Hono<{ Bindings: Env; Variables: Record<stri
   const clientResolver = { findClient: async (clientId: string) => clientId === client.clientId ? client : null };
 
   app.use('*', async (c, next) => {
+    await next();
+    // Set on the finished response, not before the handler: the generated endpoints build
+    // their own Response (the login, consent and logout pages among them), and headers
+    // prepared on the context beforehand are not copied onto a Response a handler returns.
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'no-referrer');
     c.header('X-Frame-Options', 'DENY');
-    await next();
   });
 
-  // The generated in-memory PAR / device authorization / CIBA / dynamic client stores would
-  // forget everything on the next isolate. Since cli 0.18 a feature's context hook reads the
-  // applyOidc options rather than the request context, and scripts/generate-op.mjs patches
-  // each hook to prefer the D1-backed store given here. Harmless when the corresponding
-  // experimental feature was not selected: no hook reads it. Spread in so the generated
-  // ApplyOidcOptions type, which does not declare them, stays satisfied.
+  // The generated in-memory device authorization / CIBA stores would forget everything on the
+  // next isolate. A feature's context hook reads the applyOidc options, and
+  // scripts/generate-op.mjs patches these two hooks to prefer the D1-backed store given here.
+  // Harmless when the feature was not selected: no hook reads it. Spread in so the generated
+  // ApplyOidcOptions type, which does not declare them, stays satisfied. (The PAR and dynamic
+  // client stores need no patch since cli 0.21: they are members of ProviderStores, which
+  // createD1ProviderStores() fills in.)
   const d1FeatureStores = {
-    parStore: createD1ParStore(env.DB, env.OP_ID),
     deviceAuthorizationStore: createD1DeviceAuthorizationStore(env.DB, env.OP_ID),
     cibaAuthenticationRequestStore: createD1CibaAuthenticationRequestStore(env.DB, env.OP_ID),
     cibaLoginTransactionStore: createD1CibaLoginTransactionStore(env.DB, env.OP_ID),
-    dynamicClientStore: createD1DynamicClientStore(env.DB, env.OP_ID),
   };
 
   applyOidc(app, {

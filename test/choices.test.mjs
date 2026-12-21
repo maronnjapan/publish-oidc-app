@@ -50,6 +50,27 @@ test("every selectable item carries a one-line summary", () => {
   }
 });
 
+test("every feature declares exactly the requirements the pinned CLI enforces", async () => {
+  // The CLI refuses to generate a feature without the ones it lists in `requires`
+  // (dist/registry.js). The portal couples the toggles and the Worker rejects the selection
+  // from the same declaration, so one that drifts either blocks a valid selection or lets
+  // through a request that fails in CI after spending the creator's quota.
+  const registry = await readFile("node_modules/@maronn-openid-connect/cli/dist/registry.js", "utf8");
+  const cliRequires = new Map([...registry.matchAll(/\{ id: '([a-z0-9-]+)', tier: '[a-z]+', requires: \[([^\]]*)\]/g)].map((match) => [match[1], [...match[2].matchAll(/'([a-z0-9-]+)'/g)].map((id) => id[1])]));
+  assert.ok(cliRequires.size >= FEATURE_NAMES.length, "the registry layout changed and no feature was read");
+  assert.deepEqual(cliRequires.get("hybrid-flow"), ["implicit-flow"]);
+  const declared = [
+    ...choiceGroup(catalog, "feature").items,
+    ...supportedFeatures(experimentalCatalog), ...supportedFeatures(optionalCatalog), ...supportedFeatures(extensionCatalog),
+  ];
+  const known = new Set(declared.map((feature) => feature.id));
+  for (const feature of declared) {
+    assert.ok(cliRequires.has(feature.id), `${feature.id} is not in the pinned CLI's registry`);
+    assert.deepEqual(feature.requires ?? [], cliRequires.get(feature.id), `${feature.id} requires`);
+    for (const id of feature.requires ?? []) assert.ok(known.has(id), `${feature.id} requires ${id}, which the portal does not offer`);
+  }
+});
+
 test("catalog ids match the lists the portal, generator and follow-up check enforce", async () => {
   const ids = (groupId) => choiceGroup(catalog, groupId).items.map((item) => item.id);
   assert.deepEqual(ids("client-type"), ["public", "confidential"]);

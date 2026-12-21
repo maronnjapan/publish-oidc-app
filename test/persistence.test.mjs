@@ -21,7 +21,7 @@ await writeFile(configPath, JSON.stringify({
   client_id: "client_store12345678",
   scopes: ["openid"],
   features: { pkce: true, "refresh-token": true, "client-credentials": false, introspection: true, revocation: true, "request-object": true, "form-post-response-mode": false, "implicit-flow": false, "hybrid-flow": false, "oauth-authorization-server-metadata": true },
-  experimental: { par: {} },
+  extension: { par: {} },
 }));
 const generated = await generateOp(opId, configPath);
 const output = path.join(temporary, "persistence.mjs");
@@ -96,6 +96,17 @@ test("the provider store set replaces the generated user store", async () => {
   // The generated JSON user store seeds a fixture on a miss; ours must not.
   assert.equal(await stores.userStore.authenticate("testuser", "password"), undefined);
   assert.equal(DB.records.size, 0, "a failed login must not write anything");
+});
+
+test("the provider stores carry the D1-backed PAR and dynamic client stores the features read", async () => {
+  // cli 0.21: the par and dynamic-client-registration features take these from ProviderStores
+  // and fall back to an in-memory store, which on Workers forgets everything per isolate.
+  const DB = new MemoryD1();
+  const stores = createD1ProviderStores(DB, "maronn-op-featurestore");
+  await stores.parStore.save({ requestUri: "urn:ietf:params:oauth:request_uri:xyz", clientId: "c", params: {}, createdAt: new Date(), expiresAt: new Date(Date.now() + 60_000) });
+  await stores.dynamicClientStore.save({ clientId: "dcr-1", clientType: "public", redirectUris: ["https://rp.example.com/cb"], grantTypes: ["authorization_code"], responseTypes: ["code"], tokenEndpointAuthMethods: ["none"] });
+  assert.deepEqual(DB.kindsInUse().sort(), ["dynamic-client:", "par-request:"]);
+  assert.equal(await createD1ProviderStores(DB, "maronn-op-otherstore00").dynamicClientStore.get("dcr-1"), undefined);
 });
 
 test("a pushed request_uri is removed and returned in one statement", async () => {

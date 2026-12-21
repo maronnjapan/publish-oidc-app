@@ -14,7 +14,7 @@ import {
   isValidPassword,
   isValidUsername,
 } from "../shared/rules";
-import { type OptInGroup, optInFeatures } from "../shared/catalog";
+import { type OptInGroup, OPT_IN_GROUPS, optInFeatures } from "../shared/catalog";
 import { customScopeIds, type FormState } from "./form-state";
 
 /**
@@ -75,8 +75,6 @@ export function customScopesError(state: FormState): string {
   if (ids.length > MAX_CUSTOM_SCOPES) return CUSTOM_SCOPES_HINT;
   return ids.every((id) => isValidCustomScope(id)) ? "" : CUSTOM_SCOPES_HINT;
 }
-
-const OPT_IN_GROUPS: OptInGroup[] = ["optional", "experimental", "extension"];
 
 /** Key of one text option's error in FormErrors.optIn. */
 export function optInErrorKey(group: OptInGroup, featureId: string, optionId: string): string {

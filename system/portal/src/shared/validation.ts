@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type CatalogFeature, type OptInGroup, optInFeatures } from "./catalog";
+import { type CatalogFeature, type OptInGroup, OPT_IN_GROUPS, choiceItems, optInFeatures } from "./catalog";
 import {
   CLIENT_TYPES,
   type ClientType,
@@ -16,6 +16,7 @@ import {
   isValidPassword,
   isValidUsername,
   offlineAccessNeedsRefreshToken,
+  unmetRequirements,
 } from "./rules";
 
 /**
@@ -203,6 +204,13 @@ const body = z
   .superRefine((value, ctx) => {
     if (offlineAccessNeedsRefreshToken(value.scopes, value.features)) {
       ctx.addIssue({ code: "custom", message: "the offline_access scope requires the refresh-token feature" });
+    }
+    const selected = [
+      ...choiceItems("feature").filter((item) => value.features[item.id as FeatureName] === true),
+      ...OPT_IN_GROUPS.flatMap((group) => optInFeatures(group).filter((feature) => feature.id in value[group])),
+    ];
+    for (const { id, missing } of unmetRequirements(selected, value.features)) {
+      ctx.addIssue({ code: "custom", message: `feature ${JSON.stringify(id)} requires the ${missing} feature` });
     }
   })
   .transform(

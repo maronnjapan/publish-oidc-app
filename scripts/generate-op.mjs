@@ -5,7 +5,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { OP_ID_PATTERN, ROOT, readExperimentalCatalog, readExtensionCatalog, readOptionalCatalog, supportedFeatures } from "./lib.mjs";
+import { OP_ID_PATTERN, ROOT, choiceGroup, readChoiceCatalog, readExperimentalCatalog, readExtensionCatalog, readOptionalCatalog, supportedFeatures } from "./lib.mjs";
 
 const execFile = promisify(execFileCallback);
 const FEATURES = ["pkce", "refresh-token", "client-credentials", "introspection", "revocation", "request-object", "form-post-response-mode", "implicit-flow", "hybrid-flow", "oauth-authorization-server-metadata"];
@@ -84,63 +84,22 @@ export function parseExtensionSelection(value, catalog) {
 /**
  * Per-feature adjustments applied after the CLI has generated the feature itself. The
  * CLI owns the routes and the discovery metadata; only settings the publisher UI exposes
- * are patched here.
+ * are patched here. An entry names the generated files its apply() rewrites in `reads`, so
+ * generateOp() loads exactly those.
  */
 export const EXPERIMENTAL_WIRING = {
-  par: {
-    apply(sources, options) {
-      // The generated PAR store is in-memory. Let the D1-backed one that the Worker
-      // entrypoint seeds into context win (templates/cloudflare/index.ts). A feature's context
-      // hook runs inside the generated app and replaces what was set before it, so the
-      // preference has to be written into the hook itself.
-      sources["features/par/feature.ts"] = replaceOnce(
-        sources["features/par/feature.ts"],
-        "  context: { parStore },",
-        "  context: ({ options }) => ({ parStore: (options as { parStore?: typeof parStore }).parStore ?? parStore }),",
-        "generated features/par/feature.ts",
-      );
-      // /authorize enforces the publisher's scope selection too, but a client that pushes
-      // an unavailable scope should learn about it at push time rather than one redirect
-      // later (RFC 9126 §2.1 validates as the authorization endpoint would).
-      sources["features/par/endpoints/par/steps/validate-request.ts"] = replaceOnce(
-        sources["features/par/endpoints/par/steps/validate-request.ts"],
-        "import { validatePushedAuthorizationParams } from",
-        "import { ParError, validatePushedAuthorizationParams } from",
-        "generated par validate-request.ts",
-      );
-      sources["features/par/endpoints/par/steps/validate-request.ts"] = replaceOnce(
-        sources["features/par/endpoints/par/steps/validate-request.ts"],
-        "  await validatePushedAuthorizationParams(pushedParams, clientResolver, {",
-        "  // Enforce the scopes selected in the publisher UI.\n  const allowedScopes = (deps.config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'];\n  const unsupportedScopes = (pushedParams['scope'] ?? '').split(' ').filter((scope) => scope.length > 0 && !allowedScopes.includes(scope));\n  if (unsupportedScopes.length > 0) {\n    throw new ParError('invalid_scope', 'Unsupported scope: ' + unsupportedScopes.join(' '));\n  }\n\n  await validatePushedAuthorizationParams(pushedParams, clientResolver, {",
-        "generated par validate-request.ts",
-      );
-      if (options.required) {
-        sources["features/par/config.ts"] = replaceOnce(
-          sources["features/par/config.ts"],
-          "  requirePushedAuthorizationRequests: false,",
-          "  requirePushedAuthorizationRequests: true,",
-          "generated features/par/config.ts",
-        );
-      }
-    },
-  },
   "token-exchange": {
     // RFC 8693 is generated whole by the CLI. allowedTargets stays empty (fail safe):
     // scope-narrowing and lifetime-shortening exchanges work, naming a target does not.
     apply() {},
   },
-  jarm: {
-    // JARM is generated whole by the CLI (features/jarm/ and the response-mode hooks of
-    // /authorize and /consent). The scope enforcement patch below throws the same
-    // AuthorizationError the CLI's own checks do, so the CLI turns it into the signed
-    // response itself and nothing here needs to know about JARM.
-    apply() {},
-  },
   "device-authorization-grant": {
+    reads: ["features/device-authorization-grant/feature.ts", "features/device-authorization-grant/endpoints/device-authorization/steps/validate-request.ts"],
     apply(sources) {
       // The generated device authorization store is in-memory. Let the D1-backed one that
-      // the Worker entrypoint seeds into context win (templates/cloudflare/index.ts), same
-      // as the PAR store above.
+      // the Worker entrypoint passes to applyOidc() win (templates/cloudflare/index.ts). A
+      // feature's context hook runs inside the generated app, so the preference has to be
+      // written into the hook itself.
       sources["features/device-authorization-grant/feature.ts"] = replaceOnce(
         sources["features/device-authorization-grant/feature.ts"],
         "  context: { deviceAuthorizationStore },",
@@ -149,7 +108,7 @@ export const EXPERIMENTAL_WIRING = {
       );
       // /device_authorization never goes through /authorize, so it has to enforce the
       // publisher's scope selection on its own — a client that asks for an unavailable
-      // scope should learn about it at request time, same rationale as PAR above.
+      // scope should learn about it at request time, same rationale as PAR below.
       // Since cli 0.17 the step receives the context, so the check lives in the step itself,
       // after the offline_access policy has been applied to the requested scope.
       const deviceValidate = "features/device-authorization-grant/endpoints/device-authorization/steps/validate-request.ts";
@@ -170,80 +129,6 @@ export const EXPERIMENTAL_WIRING = {
   "id-jag": {
     apply() {},
   },
-  ciba: {
-    apply(sources) {
-      // The generated CIBA stores are in-memory. Let the D1-backed ones that the Worker
-      // entrypoint seeds into context win (templates/cloudflare/index.ts), same as PAR
-      // and the device authorization grant above.
-      sources["features/ciba/feature.ts"] = replaceOnce(
-        sources["features/ciba/feature.ts"],
-        "    cibaAuthenticationRequestStore,\n    cibaLoginTransactionStore,",
-        "    cibaAuthenticationRequestStore: (options as { cibaAuthenticationRequestStore?: typeof cibaAuthenticationRequestStore }).cibaAuthenticationRequestStore ?? cibaAuthenticationRequestStore,\n    cibaLoginTransactionStore: (options as { cibaLoginTransactionStore?: typeof cibaLoginTransactionStore }).cibaLoginTransactionStore ?? cibaLoginTransactionStore,",
-        "generated features/ciba/feature.ts",
-      );
-      // /backchannel_authentication never goes through /authorize, so it has to enforce
-      // the publisher's scope selection on its own — a client that asks for an
-      // unavailable scope should learn about it when it POSTs, not after the user
-      // approves it on the authentication device UI. Mirrors PAR and device
-      // authorization above.
-      const cibaPipeline = "features/ciba/endpoints/backchannel-authentication/pipeline.ts";
-      sources[cibaPipeline] = replaceOnce(
-        sources[cibaPipeline],
-        "import { Hono } from 'hono';\n",
-        "import { Hono } from 'hono';\nimport { BackchannelAuthenticationError } from '@maronn-openid-connect/experimental/ciba';\n",
-        "generated backchannel-authentication pipeline.ts",
-      );
-      sources[cibaPipeline] = replaceOnce(
-        sources[cibaPipeline],
-        "    validateCibaClientScope(params, client);",
-        "    validateCibaClientScope(params, client);\n\n    // Enforce the scopes selected in the publisher UI.\n    const allowedScopes = (deps.config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'];\n    const unsupportedScopes = (params['scope'] ?? '').split(' ').filter((scope) => scope.length > 0 && !allowedScopes.includes(scope));\n    if (unsupportedScopes.length > 0) {\n      throw new BackchannelAuthenticationError('invalid_scope', 'Unsupported scope: ' + unsupportedScopes.join(' '));\n    }",
-        "generated backchannel-authentication pipeline.ts",
-      );
-    },
-  },
-  // RFC 9701 (JWT Response for OAuth Token Introspection) is generated whole by the CLI:
-  // the alternate JWT response, its Accept-header negotiation (RFC 9701 §4/§8.2) and its
-  // Discovery metadata all live in features/jwt-introspection-response/ with no
-  // repository-owned knob to patch.
-  "jwt-introspection-response": {
-    apply() {},
-  },
-  // RP-Initiated Logout 1.0 is generated whole by the CLI (features/rp-initiated-logout/,
-  // end_session_endpoint in Discovery). It needs no new
-  // persistence: the confirmation travels in an HttpOnly cookie and the session it ends is the
-  // browser-session record the D1 store already holds. rpInitiatedLogoutConfig's
-  // postLogoutRedirectUris stays empty (fail safe): a logout always ends on the OP's own
-  // "Logged out" page and never redirects, until the generated OP is hand-edited.
-  "rp-initiated-logout": {
-    apply() {},
-  },
-  // RFC 7591 is generated whole by the CLI (routes/register.ts, the store contract and
-  // resolver wrapper in store.ts, registration_endpoint in Discovery). The generated store
-  // is in-memory, which on Workers would forget every registration on the next isolate, so
-  // the D1-backed one seeded into context wins (templates/cloudflare/index.ts). The resolver
-  // wrapper reads the module-level store rather than the context one, so it is given the
-  // per-request store explicitly. initialAccessToken stays unset (open registration, the
-  // CLI default); the per-OP maxRegisteredClients cap (100) bounds what one OP can store.
-  "dynamic-client-registration": {
-    apply(sources) {
-      const store = "features/dynamic-client-registration/store.ts";
-      const feature = "features/dynamic-client-registration/feature.ts";
-      for (const [file, marker, replacement] of [
-        [store, ">(base: Resolver): Resolver {", ">(base: Resolver, store: DynamicallyRegisteredClientStore = dynamicClientStore): Resolver {"],
-        [store, "      const registration = await dynamicClientStore.get(clientId);\n      if (!registration) {", "      const registration = await store.get(clientId);\n      if (!registration) {"],
-        // cli 0.17: a registered client's keys (private_key_jwt, signed request objects) are
-        // resolved through a second wrapper, which reads the module-level store as well.
-        [store, "export function withDynamicallyRegisteredClientKeys(base: ClientKeyResolver): ClientKeyResolver {", "export function withDynamicallyRegisteredClientKeys(base: ClientKeyResolver, store: DynamicallyRegisteredClientStore = dynamicClientStore): ClientKeyResolver {"],
-        [store, "      const registration = await dynamicClientStore.get(clientId);\n      return { keys:", "      const registration = await store.get(clientId);\n      return { keys:"],
-        [feature, "  context: ({ deps, options }) => ({\n    dynamicClientStore,", "  context: ({ deps, options }) => ({\n    dynamicClientStore: (options as { dynamicClientStore?: typeof dynamicClientStore }).dynamicClientStore ?? dynamicClientStore,"],
-        [feature, "withDynamicallyRegisteredClients(deps.clientResolver)", "withDynamicallyRegisteredClients(deps.clientResolver, (options as { dynamicClientStore?: typeof dynamicClientStore }).dynamicClientStore ?? dynamicClientStore)"],
-        [feature, "withDynamicallyRegisteredClients(deps.tokenClientResolver)", "withDynamicallyRegisteredClients(deps.tokenClientResolver, (options as { dynamicClientStore?: typeof dynamicClientStore }).dynamicClientStore ?? dynamicClientStore)"],
-        [feature, "withDynamicallyRegisteredClientKeys(deps.clientKeyResolver)", "withDynamicallyRegisteredClientKeys(deps.clientKeyResolver, (options as { dynamicClientStore?: typeof dynamicClientStore }).dynamicClientStore ?? dynamicClientStore)"],
-      ]) {
-        sources[file] = replaceOnce(sources[file], marker, replacement, `generated ${file}`);
-      }
-    },
-  },
   // Workload Authorization Grant (draft-carleton-workload-authz-grant-02) is generated whole by
   // the CLI (features/wag-draft-02/ and two dispatch blocks of the token endpoint). Its list of
   // trusted Workload Identity Providers stays empty (fail safe, like id-jag's
@@ -253,6 +138,7 @@ export const EXPERIMENTAL_WIRING = {
   // the publisher's scope selection is enforced here too, after the registration's policy has
   // narrowed the scope — same rationale as client-credentials, device and CIBA.
   "wag-draft-02": {
+    reads: ["features/wag-draft-02/redemption.ts"],
     apply(sources) {
       const redemption = "features/wag-draft-02/redemption.ts";
       sources[redemption] = replaceOnce(
@@ -278,8 +164,22 @@ export const OPTIONAL_WIRING = {
 };
 
 /**
- * Same contract again for the CLI's "Extension features": opt-in integrations that each
- * need a package of their own (docs/extension-features.md). Besides `apply()` over the
+ * The publisher's registered client is parsed from a Worker secret in the entrypoint
+ * template. Client metadata that an extension feature reads (a logout URI, the
+ * certificate-binding flag) is written next to it at generation time, like every other
+ * opt-in setting: it decides how the deployed OP behaves, and a binding can be edited later.
+ * The marker stays in place, so several features can each add their own line.
+ */
+const CLIENT_CONFIG_LINE = "  const client = JSON.parse(env.OIDC_CLIENT_CONFIG) as RuntimeClient;";
+
+function addClientMetadata(source, metadata) {
+  return replaceOnce(source, CLIENT_CONFIG_LINE, `${CLIENT_CONFIG_LINE}\n  Object.assign(client, ${JSON.stringify(metadata)});`, "Cloudflare entrypoint template");
+}
+
+/**
+ * Same contract again for the CLI's "Extension features": stable opt-in features, generated
+ * under features/<id>/ by the CLI alone or, for an integration such as google-login, with a
+ * package of their own (docs/extension-features.md). Besides `reads` and `apply()` over the
  * generated sources, an entry may carry:
  *   files       generated-file name -> template path copied into the provider directory
  *   entrypoint  (source, options) => source, the Worker entrypoint's own wiring (the
@@ -320,7 +220,177 @@ export const EXTENSION_WIRING = {
   dpop: {
     apply() {},
   },
+  // OAuth 2.0 Mutual-TLS (RFC 8705), generated whole by the CLI into features/mtls/. The OP
+  // does not terminate TLS: it reads the client certificate from the Client-Cert header
+  // (RFC 9440) and trusts whatever put it there. A workers.dev Worker has no terminator that
+  // sets or strips that header, so here the header is whatever the caller sent: the binding
+  // shows the protocol (cnf x5t#S256, UserInfo demanding the same certificate) but proves no
+  // possession of a private key. The catalog summary says so. Client authentication by
+  // certificate stays out of reach as generated: the portal's client registers none of the
+  // tls_client_auth methods, and dynamic-client-registration does not accept them until its
+  // config is hand-edited. The one thing the portal offers is binding its own client's tokens.
+  mtls: {
+    apply() {},
+    entrypoint(source, options) {
+      return options.boundAccessTokens === true ? addClientMetadata(source, { tlsClientCertificateBoundAccessTokens: true }) : source;
+    },
+  },
+  par: {
+    reads: ["features/par/config.ts", "features/par/endpoints/par/steps/validate-request.ts"],
+    apply(sources, options) {
+      // The PAR store needs no patch since cli 0.21: features/par/feature.ts prefers
+      // ProviderStores.parStore, which createD1ProviderStores() supplies (persistence.ts).
+      //
+      // /authorize enforces the publisher's scope selection too, but a client that pushes
+      // an unavailable scope should learn about it at push time rather than one redirect
+      // later (RFC 9126 §2.1 validates as the authorization endpoint would).
+      sources["features/par/endpoints/par/steps/validate-request.ts"] = replaceOnce(
+        sources["features/par/endpoints/par/steps/validate-request.ts"],
+        "  await validatePushedAuthorizationParams(pushedParams, clientResolver, {",
+        "  // Enforce the scopes selected in the publisher UI.\n  const allowedScopes = (deps.config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'];\n  const unsupportedScopes = (pushedParams['scope'] ?? '').split(' ').filter((scope) => scope.length > 0 && !allowedScopes.includes(scope));\n  if (unsupportedScopes.length > 0) {\n    throw new ParError('invalid_scope', 'Unsupported scope: ' + unsupportedScopes.join(' '));\n  }\n\n  await validatePushedAuthorizationParams(pushedParams, clientResolver, {",
+        "generated par validate-request.ts",
+      );
+      if (options.required) {
+        sources["features/par/config.ts"] = replaceOnce(
+          sources["features/par/config.ts"],
+          "  requirePushedAuthorizationRequests: false,",
+          "  requirePushedAuthorizationRequests: true,",
+          "generated features/par/config.ts",
+        );
+      }
+    },
+  },
+  jarm: {
+    // JARM is generated whole by the CLI (features/jarm/ and the response-mode hooks of
+    // /authorize and /consent). The scope enforcement patch below throws the same
+    // AuthorizationError the CLI's own checks do, so the CLI turns it into the signed
+    // response itself and nothing here needs to know about JARM.
+    apply() {},
+  },
+  ciba: {
+    reads: ["features/ciba/feature.ts", "features/ciba/endpoints/backchannel-authentication/pipeline.ts"],
+    apply(sources) {
+      // The generated CIBA stores are in-memory. Let the D1-backed ones that the Worker
+      // entrypoint passes to applyOidc() win (templates/cloudflare/index.ts), same as the
+      // device authorization grant above.
+      sources["features/ciba/feature.ts"] = replaceOnce(
+        sources["features/ciba/feature.ts"],
+        "    cibaAuthenticationRequestStore,\n    cibaLoginTransactionStore,",
+        "    cibaAuthenticationRequestStore: (options as { cibaAuthenticationRequestStore?: typeof cibaAuthenticationRequestStore }).cibaAuthenticationRequestStore ?? cibaAuthenticationRequestStore,\n    cibaLoginTransactionStore: (options as { cibaLoginTransactionStore?: typeof cibaLoginTransactionStore }).cibaLoginTransactionStore ?? cibaLoginTransactionStore,",
+        "generated features/ciba/feature.ts",
+      );
+      // /backchannel_authentication never goes through /authorize, so it has to enforce
+      // the publisher's scope selection on its own — a client that asks for an
+      // unavailable scope should learn about it when it POSTs, not after the user
+      // approves it on the authentication device UI. Mirrors PAR and device
+      // authorization above. The CLI's own validateCibaClientScope() step only knows the
+      // scopes the OP declares, and takes no deps, so the check sits right after its call.
+      const cibaPipeline = "features/ciba/endpoints/backchannel-authentication/pipeline.ts";
+      sources[cibaPipeline] = replaceOnce(
+        sources[cibaPipeline],
+        "import { Hono } from 'hono';\n",
+        "import { Hono } from 'hono';\nimport { BackchannelAuthenticationError } from '../../errors.js';\n",
+        "generated backchannel-authentication pipeline.ts",
+      );
+      sources[cibaPipeline] = replaceOnce(
+        sources[cibaPipeline],
+        "    validateCibaClientScope(params, client);",
+        "    validateCibaClientScope(params, client);\n\n    // Enforce the scopes selected in the publisher UI.\n    const allowedScopes = (deps.config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'];\n    const unsupportedScopes = (params['scope'] ?? '').split(' ').filter((scope) => scope.length > 0 && !allowedScopes.includes(scope));\n    if (unsupportedScopes.length > 0) {\n      throw new BackchannelAuthenticationError('invalid_scope', 'Unsupported scope: ' + unsupportedScopes.join(' '));\n    }",
+        "generated backchannel-authentication pipeline.ts",
+      );
+    },
+  },
+  // RFC 9701 (JWT Response for OAuth Token Introspection) is generated whole by the CLI:
+  // the alternate JWT response, its Accept-header negotiation (RFC 9701 §4/§8.2) and its
+  // Discovery metadata all live in features/jwt-introspection-response/ with no
+  // repository-owned knob to patch. It needs the standard introspection feature (the
+  // catalog's `requires`).
+  "jwt-introspection-response": {
+    apply() {},
+  },
+  // RFC 7591 is generated whole by the CLI (POST /register, registration_endpoint in
+  // Discovery). Since cli 0.21 its feature.ts prefers ProviderStores.dynamicClientStore for the
+  // endpoint and for both resolver wrappers, so the D1-backed store of
+  // createD1ProviderStores() (persistence.ts) is all it takes: no patch is left here.
+  // initialAccessToken stays unset (open registration, the CLI default); the per-OP
+  // maxRegisteredClients cap (100) bounds what one OP can store.
+  "dynamic-client-registration": {
+    apply() {},
+  },
+  // RP-Initiated Logout 1.0 is generated whole by the CLI (features/rp-initiated-logout/,
+  // end_session_endpoint in Discovery). It needs no new persistence: the confirmation travels
+  // in an HttpOnly cookie and the session it ends is the browser-session record the D1 store
+  // already holds. rpInitiatedLogoutConfig's postLogoutRedirectUris stays empty (fail safe): a
+  // logout always ends on the OP's own "Logged out" page and never redirects, until the
+  // generated OP is hand-edited.
+  "rp-initiated-logout": {
+    apply() {},
+  },
+  // Back-Channel Logout 1.0: when /logout ends a browser session, the OP POSTs a Logout Token
+  // to the backchannel_logout_uri of every client that logged in with it. Generated whole by
+  // the CLI; the clients of a session are kept on the browser-session record (shared D1). The
+  // CLI only sends to an https URL of a public host (the jwks_uri rule), without following
+  // redirects and with a timeout. What the portal supplies is the URI of its own client.
+  "backchannel-logout": {
+    apply() {},
+    entrypoint(source, options) {
+      return addClientMetadata(source, { backchannelLogoutUri: options.logoutUri });
+    },
+  },
+  // Front-Channel Logout 1.0: the logout page of /logout opens the frontchannel_logout_uri of
+  // every client of the session in a hidden iframe, with iss and sid. Generated whole by the
+  // CLI; the portal supplies the URI of its own client.
+  "frontchannel-logout": {
+    apply() {},
+    entrypoint(source, options) {
+      return addClientMetadata(source, { frontchannelLogoutUri: options.logoutUri });
+    },
+  },
+  // Session Management 1.0: session_state on authorization responses and the
+  // check_session_iframe at GET /session/check. Generated whole by the CLI. The iframe exists to
+  // be embedded by the RP, and the CLI deliberately sends it without X-Frame-Options; the
+  // entrypoint template adds `X-Frame-Options: DENY` to every response, so that one page is
+  // exempted (and only it: /session/check/origin is fetched, not framed).
+  "session-management": {
+    apply() {},
+    entrypoint(source) {
+      return replaceOnce(
+        source,
+        "    c.header('X-Frame-Options', 'DENY');",
+        "    // The check_session_iframe (Session Management 1.0 §3.2) is embedded by the RP.\n    if (c.req.path !== '/session/check') c.header('X-Frame-Options', 'DENY');",
+        "Cloudflare entrypoint template",
+      );
+    },
+  },
 };
+
+/**
+ * A feature may need another one to be generated at all (the CLI refuses
+ * `--enable backchannel-logout` without rp-initiated-logout, jwt-introspection-response
+ * without the standard introspection feature, and hybrid-flow without implicit-flow). The catalogs declare that in `requires`; the
+ * portal keeps the form from holding such a selection and the Worker rejects it, so reaching
+ * this with one unmet means a stale or hand-written request. Named here rather than left to
+ * the CLI's own error, which would surface as an opaque command failure.
+ */
+export function assertRequirementsMet(catalogs, selections, features, standardItems = []) {
+  const enabled = new Set([
+    ...FEATURES.filter((name) => features[name] === true),
+    ...Object.values(selections).flatMap((selection) => Object.keys(selection)),
+  ]);
+  // Standard features declare theirs in portal-choices.json (hybrid-flow needs implicit-flow).
+  for (const item of standardItems) {
+    if (features[item.id] !== true) continue;
+    const missing = (item.requires ?? []).find((id) => !enabled.has(id));
+    if (missing !== undefined) throw new Error(`feature ${JSON.stringify(item.id)} requires ${JSON.stringify(missing)}`);
+  }
+  for (const [kind, catalog] of Object.entries(catalogs)) {
+    for (const feature of supportedFeatures(catalog)) {
+      if (!(feature.id in selections[kind])) continue;
+      const missing = (feature.requires ?? []).find((id) => !enabled.has(id));
+      if (missing !== undefined) throw new Error(`${kind} feature ${JSON.stringify(feature.id)} requires ${JSON.stringify(missing)}`);
+    }
+  }
+}
 
 const EXPERIMENTAL_CONFIG_LINE = "const EXPERIMENTAL_FEATURES: Record<string, Record<string, unknown>> = {};";
 const OPTIONAL_CONFIG_LINE = "const OPTIONAL_FEATURES: Record<string, Record<string, unknown>> = {};";
@@ -359,7 +429,7 @@ function patchGeneratedSource(sources) {
   sources["endpoints/discovery/steps/build-metadata.ts"] = replaceOnce(
     sources["endpoints/discovery/steps/build-metadata.ts"],
     "  const merged = discoveryOf(\n    features,\n    { ...metadata, code_challenge_methods_supported: ['S256'] },\n    issuer,\n    config,\n  );\n",
-    "  const merged = {\n    ...discoveryOf(\n      features,\n      { ...metadata, code_challenge_methods_supported: ['S256'] },\n      issuer,\n      config,\n    ),\n    // The publisher's scope selection, not the CLI's static list.\n    scopes_supported: (config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'],\n  };\n",
+    "  const merged: ReturnType<typeof discoveryOf> = {\n    ...discoveryOf(\n      features,\n      { ...metadata, code_challenge_methods_supported: ['S256'] },\n      issuer,\n      config,\n    ),\n    // The publisher's scope selection, not the CLI's static list.\n    scopes_supported: (config as { allowedScopes?: string[] }).allowedScopes ?? ['openid'],\n  };\n",
     "generated discovery build-metadata.ts",
   );
   // client_credentials (a standard feature since cli 0.17) never goes through /authorize, so
@@ -402,16 +472,19 @@ function patchGeneratedSource(sources) {
  * how a breaking change to JsonStoreBackend / ProviderStores / UserStorage surfaces at
  * build time instead of as a runtime failure in a deployed OP.
  *
- * Scoped to persistence.ts on purpose: the CLI's own route files iterate URLSearchParams,
- * which @cloudflare/workers-types does not type as iterable, so checking them here would
- * only report noise about code we do not own.
+ * Only persistence.ts is listed, but since cli 0.21 the CLI generates core into the tree
+ * (core/*.ts, no longer a package behind skipLibCheck), so the compiler follows the imports
+ * through most of the generated provider. That code iterates URLSearchParams / FormData and
+ * names WebCrypto types such as EcKeyAlgorithm, which @cloudflare/workers-types alone does not
+ * declare; the DOM libs do, and with them the generated tree checks clean. D1Database and the
+ * other bindings still come from @cloudflare/workers-types.
  */
 const GENERATED_TSCONFIG = {
   compilerOptions: {
     target: "ES2022",
     module: "ESNext",
     moduleResolution: "Bundler",
-    lib: ["ES2022", "WebWorker"],
+    lib: ["ES2022", "DOM", "DOM.Iterable"],
     types: ["@cloudflare/workers-types"],
     // The CLI's pages and views are .tsx files marked `@jsxImportSource hono/jsx`; esbuild
     // only honours that pragma when the automatic runtime is selected, otherwise it
@@ -443,10 +516,18 @@ export async function generateOp(opId, configPath) {
   const catalog = await readExperimentalCatalog();
   const experimental = parseExperimentalSelection(config.experimental, catalog);
   const experimentalIds = Object.keys(experimental);
-  const optional = parseOptionalSelection(config.optional, await readOptionalCatalog());
+  const optionalCatalog = await readOptionalCatalog();
+  const optional = parseOptionalSelection(config.optional, optionalCatalog);
   const optionalIds = Object.keys(optional);
-  const extension = parseExtensionSelection(config.extension, await readExtensionCatalog());
+  const extensionCatalog = await readExtensionCatalog();
+  const extension = parseExtensionSelection(config.extension, extensionCatalog);
   const extensionIds = Object.keys(extension);
+  assertRequirementsMet(
+    { optional: optionalCatalog, experimental: catalog, extension: extensionCatalog },
+    { optional, experimental, extension },
+    config.features,
+    choiceGroup(await readChoiceCatalog(), "feature").items,
+  );
 
   const disabled = FEATURES.filter((name) => config.features[name] === false);
   // Anything in config.scopes beyond the six standard scopes is a custom scope the
@@ -462,31 +543,29 @@ export async function generateOp(opId, configPath) {
   if (enabledIds.length > 0) args.push("--enable", enabledIds.join(","));
   await execFile("npm", args, { cwd: ROOT, maxBuffer: 10 * 1024 * 1024 });
 
+  const wiringGroups = [
+    [optionalIds, optional, OPTIONAL_WIRING, "optional", "docs/optional-features.md"],
+    [experimentalIds, experimental, EXPERIMENTAL_WIRING, "experimental", "docs/experimental.md"],
+    [extensionIds, extension, EXTENSION_WIRING, "extension", "docs/extension-features.md"],
+  ];
+  for (const [ids, , wiringTable, kind, guide] of wiringGroups) {
+    for (const id of ids) {
+      if (!wiringTable[id]) throw new Error(`${kind} feature ${JSON.stringify(id)} has no generator wiring; see ${guide}`);
+    }
+  }
   const patched = [
     "endpoints/authorize/steps/validate-request.ts",
     "endpoints/discovery/steps/build-metadata.ts",
     ...(config.features["request-object"] ? ["features/request-object/feature.ts"] : []),
     ...(config.features["client-credentials"] ? ["features/client-credentials/steps/dispatch-client-credentials.ts"] : []),
-    ...(experimentalIds.includes("par") ? ["features/par/feature.ts", "features/par/config.ts", "features/par/endpoints/par/steps/validate-request.ts"] : []),
-    ...(experimentalIds.includes("device-authorization-grant") ? ["features/device-authorization-grant/feature.ts", "features/device-authorization-grant/endpoints/device-authorization/steps/validate-request.ts"] : []),
-    ...(experimentalIds.includes("ciba") ? ["features/ciba/feature.ts", "features/ciba/endpoints/backchannel-authentication/pipeline.ts"] : []),
-    ...(experimentalIds.includes("wag-draft-02") ? ["features/wag-draft-02/redemption.ts"] : []),
-    ...(experimentalIds.includes("dynamic-client-registration") ? ["features/dynamic-client-registration/feature.ts", "features/dynamic-client-registration/store.ts"] : []),
+    ...wiringGroups.flatMap(([ids, , wiringTable]) => ids.flatMap((id) => wiringTable[id].reads ?? [])),
   ];
   const sources = Object.fromEntries(await Promise.all(
     patched.map(async (file) => [file, await readFile(path.join(providerDirectory, file), "utf8")]),
   ));
   patchGeneratedSource(sources);
-  for (const [ids, selection, wiringTable, kind, guide] of [
-    [optionalIds, optional, OPTIONAL_WIRING, "optional", "docs/optional-features.md"],
-    [experimentalIds, experimental, EXPERIMENTAL_WIRING, "experimental", "docs/experimental.md"],
-    [extensionIds, extension, EXTENSION_WIRING, "extension", "docs/extension-features.md"],
-  ]) {
-    for (const id of ids) {
-      const wiring = wiringTable[id];
-      if (!wiring) throw new Error(`${kind} feature ${JSON.stringify(id)} has no generator wiring; see ${guide}`);
-      wiring.apply(sources, selection[id]);
-    }
+  for (const [ids, selection, wiringTable] of wiringGroups) {
+    for (const id of ids) wiringTable[id].apply(sources, selection[id]);
   }
   // Extension features may ship files of their own next to the generated sources.
   for (const id of extensionIds) {

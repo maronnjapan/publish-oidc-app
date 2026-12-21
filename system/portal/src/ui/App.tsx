@@ -122,7 +122,7 @@ export function App({ api = browserApi, clock }: { api?: PortalApi; clock?: Cloc
               <details class="optional extension">
                 <summary>拡張機能（デフォルト無効・{EXTENSION_FEATURES.length}件）</summary>
                 <Hint>
-                  外部サービスとの連携です。CLIが標準で持つ安定した機能なので試験的な機能とは別枠ですが、連携先での設定（クライアントIDの発行やリダイレクトURIの登録）が要るため既定では無効です。必要なときだけ有効にしてください。
+                  CLIが既定で無効にしている安定した機能です（PAR・DPoP・ログアウト・Googleでログインなど）。試験的な機能とは別枠ですが、追加の入力や連携先での設定（クライアントIDの発行、ログアウト通知先URLの用意など）が要るものがあるため既定では無効です。必要なときだけ有効にしてください。
                 </Hint>
                 {toggles}
               </details>

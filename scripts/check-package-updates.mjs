@@ -383,13 +383,13 @@ export function renderReport(report) {
   }
   lines.push("");
 
-  lines.push("### 拡張機能（CLI・別package・デフォルト無効）");
+  lines.push("### 拡張機能（CLI・デフォルト無効の安定機能）");
   if (!report.extension) {
     lines.push("- `maronn-oidc --help` を読んでいないため判定できません（`--skip-cli-features`）。");
   } else {
     lines.push(`- 公開中: ${report.extension.published.map((id) => `\`${id}\``).join(", ") || "（なし）"}`);
     if (report.extension.added.length > 0) {
-      lines.push(`- **新機能: ${report.extension.added.map((id) => `\`${id}\``).join(", ")}** — \`npm run packages:update\` で \`extension-features.json\` に \`status: "detected"\` として追記されます。ポータルで選択できるようにするには \`docs/extension-features.md\` の配線手順が必要です（別packageの追加も要ります）。`);
+      lines.push(`- **新機能: ${report.extension.added.map((id) => `\`${id}\``).join(", ")}** — \`npm run packages:update\` で \`extension-features.json\` に \`status: "detected"\` として追記されます。ポータルで選択できるようにするには \`docs/extension-features.md\` の配線手順が必要です（packageを持つ機能は別packageの追加も、前提の機能がある機能はカタログの \`requires\` も要ります）。`);
     }
     if (report.extension.removed.length > 0) {
       lines.push(`- **削除された機能: ${report.extension.removed.map((id) => `\`${id}\``).join(", ")}** — 最新CLIの \`--enable\` が受け付けません。\`extension-features.json\` と \`EXTENSION_WIRING\` から外してください。`);
